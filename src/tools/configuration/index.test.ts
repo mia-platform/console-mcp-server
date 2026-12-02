@@ -1650,3 +1650,141 @@ suite('delete version tool', () => {
     ])
   })
 })
+
+suite('public variables and branch tools', () => {
+  const testTenantId = 'tenant123'
+  const testProjectId = 'project123'
+  const baseMocks = {
+    getProjectInfoMockFn: async (projectId: string) => ({ id: projectId, tenantId: testTenantId }) as unknown as IProject,
+    isAiFeaturesEnabledForTenantMockFn: async () => true,
+  }
+
+  async function call (client: Client, name: string, args: Record<string, unknown>) {
+    return client.request({ method: 'tools/call', params: { name, arguments: args } }, CallToolResultSchema)
+  }
+
+  it('list_public_variables returns variables and commit id', async (t: it.TestContext) => {
+    const listing = { commitId: 'c1', variables: { WEBSITE_VERSION: { DEV: '1.0.0' } } }
+    const client = await getTestMCPServerClient({ ...baseMocks, listPublicVariablesMockFn: async () => listing })
+
+    const result = await call(client, 'list_public_variables', { projectId: testProjectId, refId: 'main' })
+
+    t.assert.ok(!result.isError)
+    t.assert.deepEqual(result.structuredContent, listing)
+  })
+
+  it('list_public_variables returns error - if AI features are not enabled', async (t: it.TestContext) => {
+    const client = await getTestMCPServerClient({ ...baseMocks, isAiFeaturesEnabledForTenantMockFn: async () => false })
+
+    const result = await call(client, 'list_public_variables', { projectId: testProjectId, refId: 'main' })
+
+    t.assert.ok(result.isError)
+    t.assert.deepEqual(result.content, [ {
+      text: `Error fetching public variables: ${ERR_AI_FEATURES_NOT_ENABLED.replace('{tenantId}', testTenantId)}`,
+      type: 'text',
+    } ])
+  })
+
+  it('set_public_variables defaults to dry run', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => ({ dryRun: true, saved: false, previousCommitId: 'c1', changes: [] }))
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'feature-x',
+      variables: { WEBSITE_VERSION: { DEV: '1.1.33' } },
+      expectedCommitId: 'c1',
+    })
+
+    t.assert.ok(!result.isError)
+    t.assert.deepEqual(setPublicVariablesMockFn.mock.calls[0].arguments, [
+      testProjectId,
+      'feature-x',
+      { WEBSITE_VERSION: { DEV: '1.1.33' } },
+      { expectedCommitId: 'c1', dryRun: true },
+    ])
+  })
+
+  it('set_public_variables saves when dryRun is false', async (t: it.TestContext) => {
+    const expected = {
+      dryRun: false,
+      saved: true,
+      previousCommitId: 'c1',
+      commitId: 'c2',
+      changes: [ { name: 'WEBSITE_VERSION', environment: 'DEV', before: '1.0.0', after: '1.1.33' } ],
+    }
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn: async () => expected })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'feature-x',
+      variables: { WEBSITE_VERSION: { DEV: '1.1.33' } },
+      expectedCommitId: 'c1',
+      dryRun: false,
+    })
+
+    t.assert.ok(!result.isError)
+    t.assert.deepEqual(result.structuredContent, expected)
+  })
+
+  it('set_public_variables returns the error when the branch moved on', async (t: it.TestContext) => {
+    const client = await getTestMCPServerClient({
+      ...baseMocks,
+      setPublicVariablesMockFn: async () => {
+        throw new Error('the configuration changed after it was read')
+      },
+    })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'main',
+      variables: { A: { DEV: '1' } },
+      expectedCommitId: 'old',
+      dryRun: false,
+    })
+
+    t.assert.ok(result.isError)
+    t.assert.deepEqual(result.content, [ { text: 'Error setting public variables: the configuration changed after it was read', type: 'text' } ])
+  })
+
+  it('create_branch creates the branch from an existing revision', async (t: it.TestContext) => {
+    const createBranchMockFn = mock.fn(async (_p: string, _from: string, name: string) => ({ name }))
+    const client = await getTestMCPServerClient({
+      ...baseMocks,
+      getConfigurationRevisionsMockFn: async () => ({ revisions, versions: tags }),
+      createBranchMockFn,
+    })
+
+    const result = await call(client, 'create_branch', { projectId: testProjectId, fromRef: 'main', name: 'release-x' })
+
+    t.assert.ok(!result.isError)
+    t.assert.deepEqual(createBranchMockFn.mock.calls[0].arguments, [ testProjectId, 'main', 'release-x' ])
+  })
+
+  it('create_branch returns error - if the branch already exists', async (t: it.TestContext) => {
+    const createBranchMockFn = mock.fn(async () => ({ name: 'x' }))
+    const client = await getTestMCPServerClient({
+      ...baseMocks,
+      getConfigurationRevisionsMockFn: async () => ({ revisions, versions: tags }),
+      createBranchMockFn,
+    })
+
+    const result = await call(client, 'create_branch', { projectId: testProjectId, fromRef: 'main', name: 'feature-branch' })
+
+    t.assert.ok(result.isError)
+    t.assert.equal(createBranchMockFn.mock.callCount(), 0)
+  })
+
+  it('create_branch returns error - if the source revision does not exist', async (t: it.TestContext) => {
+    const client = await getTestMCPServerClient({
+      ...baseMocks,
+      getConfigurationRevisionsMockFn: async () => ({ revisions, versions: tags }),
+      createBranchMockFn: async () => ({ name: 'x' }),
+    })
+
+    const result = await call(client, 'create_branch', { projectId: testProjectId, fromRef: 'missing', name: 'new-one' })
+
+    t.assert.ok(result.isError)
+    t.assert.match((result.content as { text: string }[])[0].text, /revision "missing" not found/)
+  })
+})

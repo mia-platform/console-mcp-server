@@ -23,6 +23,8 @@ import { HTTPClient } from './http-client'
 import {
   ConfigToSave,
   ConfigurationRefType,
+  CreateBranchBody,
+  CreatedBranch,
   CreatedVersion,
   CreateVersionBody,
   ProjectVersion,
@@ -114,6 +116,12 @@ export class BackendClient {
     return this.#client.get<Record<string, unknown>>(this.#projectRevisionsPath(projectID))
   }
 
+  // NOTE: the branch creation endpoint is the one used by the Console "Save on new branch" action,
+  // it still has to be verified against a live Console before release.
+  createProjectBranch (projectID: string, body: CreateBranchBody): Promise<CreatedBranch> {
+    return this.#client.post<CreatedBranch>(this.#projectBranchesPath(projectID), body)
+  }
+
   getProjectVersions (projectID: string): Promise<Record<string, unknown>> {
     return this.#client.get<Record<string, unknown>>(this.#projectVersionsPath(projectID))
   }
@@ -202,6 +210,10 @@ export class BackendClient {
 
   #projectRevisionsPath (projectID: string): string {
     return `/api/backend/projects/${projectID}/revisions`
+  }
+
+  #projectBranchesPath (projectID: string): string {
+    return `/api/backend/projects/${projectID}/branches`
   }
 
   #projectVersionsPath (projectID: string): string {

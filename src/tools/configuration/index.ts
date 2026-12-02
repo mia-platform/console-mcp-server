@@ -23,7 +23,7 @@ import { IAPIClient } from '../../apis/client'
 import { ResourcesToCreate } from '../../apis/types/configuration'
 import { paramsDescriptions, toolNames, toolsDescriptions } from '../descriptions'
 
-// Same pattern the Console API enforces on version (tag) names.
+// Same pattern the Console API enforces on version (tag) names; also used for branch names.
 const VERSION_NAME_PATTERN = /^[\w.{}-]+$/
 
 export function addConfigurationCapabilities (server: McpServer, client: IAPIClient) {
@@ -466,6 +466,132 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
             {
               type: 'text',
               text: `Error deleting version "${versionName}": ${err.message}`,
+            },
+          ],
+        }
+      }
+    },
+  )
+
+  server.tool(
+    toolNames.LIST_PUBLIC_VARIABLES,
+    toolsDescriptions.LIST_PUBLIC_VARIABLES,
+    {
+      projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
+      refId: z.string().describe(paramsDescriptions.REF_ID),
+    },
+    async ({ projectId, refId }): Promise<CallToolResult> => {
+      try {
+        const project = await client.projectInfo(projectId)
+        await assertAiFeaturesEnabledForProject(client, project)
+
+        const listing = await client.listPublicVariables(projectId, refId)
+        return {
+          structuredContent: { ...listing },
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(listing),
+            },
+          ],
+        }
+      } catch (error) {
+        const err = error as Error
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Error fetching public variables: ${err.message}`,
+            },
+          ],
+        }
+      }
+    },
+  )
+
+  server.tool(
+    toolNames.SET_PUBLIC_VARIABLES,
+    toolsDescriptions.SET_PUBLIC_VARIABLES,
+    {
+      projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
+      refId: z.string().describe(paramsDescriptions.REF_ID),
+      variables: z.record(z.string(), z.record(z.string(), z.string())).describe(paramsDescriptions.PUBLIC_VARIABLES),
+      expectedCommitId: z.string().describe(paramsDescriptions.EXPECTED_COMMIT_ID),
+      dryRun: z.boolean().optional().default(true).describe(paramsDescriptions.DRY_RUN),
+    },
+    async ({ projectId, refId, variables, expectedCommitId, dryRun }): Promise<CallToolResult> => {
+      try {
+        const project = await client.projectInfo(projectId)
+        await assertAiFeaturesEnabledForProject(client, project)
+
+        const result = await client.setPublicVariables(projectId, refId, variables, { expectedCommitId, dryRun })
+        return {
+          structuredContent: { ...result },
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(result),
+            },
+          ],
+        }
+      } catch (error) {
+        const err = error as Error
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Error setting public variables: ${err.message}`,
+            },
+          ],
+        }
+      }
+    },
+  )
+
+  server.tool(
+    toolNames.CREATE_BRANCH,
+    toolsDescriptions.CREATE_BRANCH,
+    {
+      projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
+      fromRef: z.string().describe(paramsDescriptions.FROM_REF),
+      name: z.string().regex(VERSION_NAME_PATTERN).describe(paramsDescriptions.NEW_BRANCH_NAME),
+    },
+    async ({ projectId, fromRef, name }): Promise<CallToolResult> => {
+      try {
+        const project = await client.projectInfo(projectId)
+        await assertAiFeaturesEnabledForProject(client, project)
+
+        // Same upfront check done by create_version: the create API answers with a generic error
+        // for an existing branch name and for an unknown source revision.
+        const { revisions } = await client.getConfigurationRevisions(projectId)
+        const revisionNames = refNames(revisions)
+        if (revisionNames.includes(name)) {
+          throw new Error(`branch "${name}" already exists in project "${projectId}", choose a different name`)
+        }
+        if (!revisionNames.includes(fromRef)) {
+          throw new Error(`revision "${fromRef}" not found in project "${projectId}", available revisions: ${revisionNames.join(', ')}`)
+        }
+
+        const created = await client.createBranch(projectId, fromRef, name)
+        return {
+          structuredContent: { ...created },
+          content: [
+            {
+              type: 'text',
+              text: `Branch "${created.name ?? name}" created successfully from revision "${fromRef}".`,
+            },
+          ],
+        }
+      } catch (error) {
+        const err = error as Error
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Error creating branch "${name}": ${err.message}`,
             },
           ],
         }

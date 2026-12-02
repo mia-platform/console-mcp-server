@@ -99,3 +99,44 @@ export interface ProjectVersion {
   }
   metadata?: Record<string, unknown>
 }
+
+/** Public (unsecreted) variables: variable name -> value for each environment id (e.g. DEV, PREPROD, PROD). */
+export type PublicVariables = Record<string, Record<string, string>>
+
+export interface PublicVariablesListing {
+  commitId: string
+  variables: PublicVariables
+}
+
+export interface PublicVariableChange {
+  name: string
+  environment: string
+  before?: string
+  after: string
+}
+
+export interface SetPublicVariablesOptions {
+
+  /** Commit the caller read the variables on: the save is refused if the branch moved on. */
+  expectedCommitId: string
+
+  /** When true nothing is saved, only the before/after comparison is returned. */
+  dryRun?: boolean
+}
+
+export interface SetPublicVariablesResult {
+  dryRun: boolean
+  saved: boolean
+  previousCommitId: string
+  commitId?: string
+  changes: PublicVariableChange[]
+}
+
+export interface CreateBranchBody {
+  name: string
+  ref: string
+}
+
+export interface CreatedBranch {
+  name: string
+}

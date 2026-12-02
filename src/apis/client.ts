@@ -46,13 +46,19 @@ import {
   Config,
   ConfigToSave,
   ConfigurationRefType,
+  CreatedBranch,
   CreatedVersion,
   DockerSuggestionPrefix,
   ProjectVersion,
+  PublicVariableChange,
+  PublicVariables,
+  PublicVariablesListing,
   ResourcesToCreate,
   RetrievedConfiguration,
   SaveConfigurationOptions,
   SaveResponse,
+  SetPublicVariablesOptions,
+  SetPublicVariablesResult,
 } from './types/configuration'
 import { DeployClient, DeployClientInternal } from './deployClient'
 import { FeatureToggleClient, FeatureToggleClientInternal } from './featureToggleClient'
@@ -130,6 +136,14 @@ export interface IAPIClient {
   ): Promise<CreatedVersion>
   getVersion(projectID: string, versionName: string): Promise<ProjectVersion>
   deleteVersion(projectID: string, versionName: string): Promise<void>
+  listPublicVariables(projectID: string, refID: string): Promise<PublicVariablesListing>
+  setPublicVariables(
+    projectID: string,
+    refID: string,
+    variables: PublicVariables,
+    options: SetPublicVariablesOptions,
+  ): Promise<SetPublicVariablesResult>
+  createBranch(projectID: string, fromRef: string, name: string): Promise<CreatedBranch>
   // #endregion
 
   // #region Deploy Methods
@@ -394,6 +408,57 @@ export class APIClient implements IAPIClient {
     }
 
     return this.#backendClient.saveRevisionBasedConfiguration(prjID, refID, newConfig)
+  }
+
+  async listPublicVariables (projectID: string, refID: string): Promise<PublicVariablesListing> {
+    const currentConfig = await this.getConfiguration(projectID, refID)
+    return {
+      commitId: currentConfig.commitId ?? '',
+      variables: readPublicVariables(currentConfig),
+    }
+  }
+
+  async setPublicVariables (
+    prjID: string,
+    refID: string,
+    variables: PublicVariables,
+    options: SetPublicVariablesOptions,
+  ): Promise<SetPublicVariablesResult> {
+    const tf = await this.#featureFlagsClient.getToggles(prjID, [ ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT ])
+    const environmentBased = tf[ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT] || false
+    const currentConfig = environmentBased
+      ? await this.#backendClient.getEnvironmentBasedConfiguration(prjID, refID)
+      : await this.#backendClient.getRevisionBasedConfiguration(prjID, refID)
+
+    if (!currentConfig.commitId || currentConfig.commitId !== options.expectedCommitId) {
+      throw new Error(`the configuration of "${refID}" changed after it was read: expected commit "${options.expectedCommitId}", ` +
+        `current commit "${currentConfig.commitId}". Read the public variables again before changing them`)
+    }
+
+    const { merged, changes } = mergePublicVariables(storedPublicVariables(currentConfig), variables)
+    const dryRun = options.dryRun ?? false
+    if (dryRun || changes.length === 0) {
+      return { dryRun, saved: false, previousCommitId: currentConfig.commitId ?? '', changes }
+    }
+
+    const newConfig: ConfigToSave = {
+      title: '[mcp] updated public variables',
+      fastDataConfig: currentConfig.fastDataConfig,
+      microfrontendPluginsConfig: currentConfig.microfrontendPluginsConfig || {},
+      extensionsConfig: currentConfig.extensionsConfig || { files: {} },
+      config: { ...currentConfig, unsecretedVariables: merged } as unknown as Config,
+      previousSave: currentConfig.commitId,
+      deletedElements: {},
+    }
+
+    const response = environmentBased
+      ? await this.#backendClient.saveEnvironmentBasedConfiguration(prjID, refID, newConfig)
+      : await this.#backendClient.saveRevisionBasedConfiguration(prjID, refID, newConfig)
+    return { dryRun, saved: true, previousCommitId: currentConfig.commitId ?? '', commitId: response.id, changes }
+  }
+
+  async createBranch (projectID: string, fromRef: string, name: string): Promise<CreatedBranch> {
+    return await this.#backendClient.createProjectBranch(projectID, { name, ref: fromRef })
   }
 
   async getConfigurationRevisions (projectID: string): Promise<Record<string, unknown>> {
@@ -873,6 +938,53 @@ export class APIClient implements IAPIClient {
       description,
     )
   }
+}
+
+interface StoredPublicVariable { name: string, readOnly?: boolean, environments: Record<string, { value: string }> }
+
+function storedPublicVariables (config: Config): StoredPublicVariable[] {
+  return (config as unknown as { unsecretedVariables?: StoredPublicVariable[] }).unsecretedVariables ?? []
+}
+
+function readPublicVariables (config: Config): PublicVariables {
+  return Object.fromEntries(storedPublicVariables(config).map((variable) => [
+    variable.name,
+    Object.fromEntries(Object.entries(variable.environments ?? {}).map(([ env, { value } ]) => [ env, value ])),
+  ]))
+}
+
+/**
+ * Merges the requested values by variable name and environment id, never removing anything that is not requested:
+ * the other variables, the other environments and the `readOnly` flag are kept as they are.
+ * Only values that really change are reported in `changes`.
+ */
+export function mergePublicVariables (
+  stored: StoredPublicVariable[],
+  requested: PublicVariables,
+): { merged: StoredPublicVariable[], changes: PublicVariableChange[] } {
+  const merged: StoredPublicVariable[] = stored.map((variable) => ({
+    ...variable,
+    environments: { ...variable.environments },
+  }))
+  const changes: PublicVariableChange[] = []
+  for (const [ name, values ] of Object.entries(requested)) {
+    for (const [ environment, after ] of Object.entries(values)) {
+      let variable = merged.find((candidate) => candidate.name === name)
+      const before = variable?.environments?.[environment]?.value
+      if (before === after) {
+        continue
+      }
+      if (!variable) {
+        variable = { name, environments: {} }
+        merged.push(variable)
+      } else if (variable.readOnly) {
+        throw new Error(`public variable "${name}" is read only and cannot be changed`)
+      }
+      variable.environments[environment] = { value: after }
+      changes.push({ name, environment, ...before !== undefined && { before }, after })
+    }
+  }
+  return { merged, changes }
 }
 
 function mergeConfigWithResources (previousConfig: Config, resourcesToCreate: ResourcesToCreate, options?: SaveConfigurationOptions): Config {

@@ -765,6 +765,33 @@ suite('Backend Client', () => {
     )
   })
 
+  test('create project branch', async (t: TestContext) => {
+    const body = { name: 'feature-x', ref: 'main' }
+    const mockedResult = { name: 'feature-x' }
+
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/branches`,
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).reply(200, mockedResult)
+
+    const result = await client.createProjectBranch(projectId, body)
+    t.assert.deepStrictEqual(result, mockedResult)
+  })
+
+  test('create project branch must throw if the API call fails', async (t: TestContext) => {
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/branches`,
+      method: 'POST',
+      body: JSON.stringify({ name: 'feature-x', ref: 'main' }),
+    }).reply(500, { message: 'Unable to create branch' })
+
+    await t.assert.rejects(
+      async () => await client.createProjectBranch(projectId, { name: 'feature-x', ref: 'main' }),
+      { name: 'Error', message: 'Unable to create branch' },
+    )
+  })
+
   test('get project version', async (t: TestContext) => {
     const mockedResult = {
       name: 'v1.0.0',

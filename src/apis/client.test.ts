@@ -18,7 +18,7 @@ import { beforeEach, suite, test, TestContext } from 'node:test'
 import { ConfigMaps, constants, EnvironmentVariablesTypes, ICatalogPlugin, ICatalogTemplate, IProject } from '@mia-platform/console-types'
 import { MockAgent, setGlobalDispatcher } from 'undici'
 
-import { APIClient, generateImageName, servicePayloadFromMarketplaceItem } from './client'
+import { APIClient, generateImageName, mergePublicVariables, servicePayloadFromMarketplaceItem } from './client'
 
 const { ServiceTypes, DOCKER_IMAGE_NAME_SUGGESTION_TYPES } = constants
 
@@ -676,5 +676,46 @@ suite('list companies', () => {
 
     const client = new APIClient(mockedEndpoint, { enableCentralizedUserManagement: true })
     t.assert.deepStrictEqual(await client.listCompanies(), companies)
+  })
+})
+
+suite('merge public variables', () => {
+  const stored = [
+    { name: 'WEBSITE_VERSION', environments: { DEV: { value: '1.0.0' }, PROD: { value: '1.0.0' } } },
+    { name: 'LOCKED', readOnly: true, environments: { DEV: { value: 'a' } } },
+  ]
+
+  test('changes only the requested value and keeps everything else', (t: TestContext) => {
+    const { merged, changes } = mergePublicVariables(stored, { WEBSITE_VERSION: { DEV: '1.1.33' } })
+
+    t.assert.deepStrictEqual(changes, [ { name: 'WEBSITE_VERSION', environment: 'DEV', before: '1.0.0', after: '1.1.33' } ])
+    t.assert.deepStrictEqual(merged, [
+      { name: 'WEBSITE_VERSION', environments: { DEV: { value: '1.1.33' }, PROD: { value: '1.0.0' } } },
+      stored[1],
+    ])
+    // the input is not mutated
+    t.assert.equal(stored[0].environments.DEV.value, '1.0.0')
+  })
+
+  test('reports no change when the value is already the requested one', (t: TestContext) => {
+    const { merged, changes } = mergePublicVariables(stored, { WEBSITE_VERSION: { DEV: '1.0.0' } })
+
+    t.assert.deepStrictEqual(changes, [])
+    t.assert.deepStrictEqual(merged, stored)
+  })
+
+  test('creates missing variables and environments', (t: TestContext) => {
+    const { merged, changes } = mergePublicVariables(stored, { NEW_VAR: { DEV: 'x' }, WEBSITE_VERSION: { PREPROD: '2' } })
+
+    t.assert.deepStrictEqual(changes, [
+      { name: 'NEW_VAR', environment: 'DEV', after: 'x' },
+      { name: 'WEBSITE_VERSION', environment: 'PREPROD', after: '2' },
+    ])
+    t.assert.deepStrictEqual(merged.find((v) => v.name === 'NEW_VAR'), { name: 'NEW_VAR', environments: { DEV: { value: 'x' } } })
+    t.assert.deepStrictEqual(merged[0].environments.PREPROD, { value: '2' })
+  })
+
+  test('refuses to change a read only variable', (t: TestContext) => {
+    t.assert.throws(() => mergePublicVariables(stored, { LOCKED: { DEV: 'b' } }), { message: /read only/ })
   })
 })

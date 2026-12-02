@@ -50,6 +50,9 @@ export const toolNames = {
   CREATE_VERSION: 'create_version',
   GET_VERSION: 'get_version',
   DELETE_VERSION: 'delete_version',
+  LIST_PUBLIC_VARIABLES: 'list_public_variables',
+  SET_PUBLIC_VARIABLES: 'set_public_variables',
+  CREATE_BRANCH: 'create_branch',
 
   // runtime tools
   LIST_PODS: 'list_pods',
@@ -117,6 +120,15 @@ Before calling this tool, ask the user to confirm the version name and the sourc
   GET_VERSION: `Get the details of a version of a project configuration: the commit it points to, its description and release note, and the revision it was created from. Version names can be found with the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool.`,
   DELETE_VERSION: `Delete a version of a project configuration. The revision the version was created from is not affected. \
 This is a destructive and irreversible operation: ALWAYS ask the user for explicit confirmation before calling this tool, stating the name of the version that will be deleted.`,
+  LIST_PUBLIC_VARIABLES: `List the public variables of a project configuration (the "Public Variables" page of the Console), with the value of each environment. \
+The response also contains the commitId the variables were read on: pass it as expectedCommitId to the ${toolNames.SET_PUBLIC_VARIABLES} tool. Secret variables are never returned.`,
+  SET_PUBLIC_VARIABLES: `Set the value of one or more public variables of a project configuration, for one or more environments. \
+The given values are merged by variable name and environment: nothing else is changed, and secret variables are never touched. \
+The call is refused if the branch moved on after ${toolNames.LIST_PUBLIC_VARIABLES} read it (expectedCommitId does not match the current commit). \
+ALWAYS call it first with dryRun true and show the user the before/after comparison; only after the user confirms call it again with dryRun false. \
+Prefer a dedicated branch created with ${toolNames.CREATE_BRANCH} to changing the main branch directly.`,
+  CREATE_BRANCH: `Create a new branch (revision) of a project configuration starting from an existing revision, like the "Save on new branch" action of the Console. \
+The source revision must exist: revisions can be found with the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool. Before calling this tool, ask the user to confirm the branch name and the source revision.`,
 }
 
 export const paramsDescriptions = {
@@ -183,6 +195,11 @@ Can be found in the tenantId field of the ${toolNames.LIST_TENANTS} tool.`,
   ENDPOINT_TARGET: `The target for the endpoint. For custom endpoints, this is the service name. For crud endpoints, this is the collection name.`,
   REVISION_NAME: `The name of the revision to create the version from. Can be found in the revisions field of the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool`,
   NEW_VERSION_NAME: 'The name of the version to create. It must be unique in the project and can contain only letters, numbers, underscores, dots, dashes and curly braces',
+  PUBLIC_VARIABLES: 'The variables to set: an object whose keys are variable names and whose values are objects mapping an environment id to the new string value, for example {"WEBSITE_VERSION": {"DEV": "1.1.33"}}. Environment ids must be the ones returned by the list_public_variables tool. A variable that does not exist yet is created.',
+  EXPECTED_COMMIT_ID: 'The commitId returned by the list_public_variables tool. The call fails if the branch has a different commit, to avoid overwriting newer changes.',
+  DRY_RUN: 'When true nothing is saved and only the before/after comparison is returned. Defaults to true.',
+  FROM_REF: 'The name of the revision to create the branch from',
+  NEW_BRANCH_NAME: 'The name of the branch to create. It must not exist yet in the project',
   VERSION_NAME: `The name of the version. Can be found in the versions field of the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool`,
   VERSION_MESSAGE: 'Optional message describing the version',
   VERSION_RELEASE_DESCRIPTION: 'Optional release note of the version',
