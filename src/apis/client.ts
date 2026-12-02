@@ -49,6 +49,7 @@ import {
   CreatedBranch,
   CreatedVersion,
   DockerSuggestionPrefix,
+  ProjectEnvironment,
   ProjectVersion,
   PublicVariableChange,
   PublicVariables,
@@ -412,7 +413,9 @@ export class APIClient implements IAPIClient {
 
   async listPublicVariables (projectID: string, refID: string): Promise<PublicVariablesListing> {
     const currentConfig = await this.getConfiguration(projectID, refID)
+    const project = await this.projectInfo(projectID)
     return {
+      environments: projectEnvironments(project),
       commitId: currentConfig.commitId ?? '',
       variables: readPublicVariables(currentConfig),
     }
@@ -458,7 +461,10 @@ export class APIClient implements IAPIClient {
   }
 
   async createBranch (projectID: string, fromRef: string, name: string): Promise<CreatedBranch> {
-    return await this.#backendClient.createProjectBranch(projectID, { name, ref: fromRef })
+    const tf = await this.#featureFlagsClient.getToggles(projectID, [ ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT ])
+    const environmentBased = tf[ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT] || false
+    const created = await this.#backendClient.createProjectBranch(projectID, { branchName: name, fromRef }, environmentBased)
+    return { ...created, name: created?.name ?? name }
   }
 
   async getConfigurationRevisions (projectID: string): Promise<Record<string, unknown>> {
@@ -941,6 +947,11 @@ export class APIClient implements IAPIClient {
 }
 
 interface StoredPublicVariable { name: string, readOnly?: boolean, environments: Record<string, { value: string }> }
+
+export function projectEnvironments (project: IProject): ProjectEnvironment[] {
+  const environments = (project as unknown as { environments?: { envId: string, label?: string }[] }).environments ?? []
+  return environments.map(({ envId, label }) => ({ envId, ...label && { label } }))
+}
 
 function storedPublicVariables (config: Config): StoredPublicVariable[] {
   return (config as unknown as { unsecretedVariables?: StoredPublicVariable[] }).unsecretedVariables ?? []

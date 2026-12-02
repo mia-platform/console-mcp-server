@@ -1655,7 +1655,11 @@ suite('public variables and branch tools', () => {
   const testTenantId = 'tenant123'
   const testProjectId = 'project123'
   const baseMocks = {
-    getProjectInfoMockFn: async (projectId: string) => ({ id: projectId, tenantId: testTenantId }) as unknown as IProject,
+    getProjectInfoMockFn: async (projectId: string) => ({
+      id: projectId,
+      tenantId: testTenantId,
+      environments: [ { envId: 'DEV' }, { envId: 'staging-eu' } ],
+    }) as unknown as IProject,
     isAiFeaturesEnabledForTenantMockFn: async () => true,
   }
 
@@ -1664,7 +1668,7 @@ suite('public variables and branch tools', () => {
   }
 
   it('list_public_variables returns variables and commit id', async (t: it.TestContext) => {
-    const listing = { commitId: 'c1', variables: { WEBSITE_VERSION: { DEV: '1.0.0' } } }
+    const listing = { commitId: 'c1', environments: [ { envId: 'staging-eu' } ], variables: { WEBSITE_VERSION: { 'staging-eu': '1.0.0' } } }
     const client = await getTestMCPServerClient({ ...baseMocks, listPublicVariablesMockFn: async () => listing })
 
     const result = await call(client, 'list_public_variables', { projectId: testProjectId, refId: 'main' })
@@ -1725,6 +1729,40 @@ suite('public variables and branch tools', () => {
 
     t.assert.ok(!result.isError)
     t.assert.deepEqual(result.structuredContent, expected)
+  })
+
+  it('set_public_variables accepts any environment defined by the project', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => ({ dryRun: true, saved: false, previousCommitId: 'c1', changes: [] }))
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'main',
+      variables: { A: { 'staging-eu': '1' } },
+      expectedCommitId: 'c1',
+    })
+
+    t.assert.ok(!result.isError)
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 1)
+  })
+
+  it('set_public_variables returns error - if an environment does not exist in the project', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => ({ dryRun: true, saved: false, previousCommitId: 'c1', changes: [] }))
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'main',
+      variables: { A: { PREPROD: '1' } },
+      expectedCommitId: 'c1',
+    })
+
+    t.assert.ok(result.isError)
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 0)
+    t.assert.deepEqual(result.content, [ {
+      text: 'Error setting public variables: unknown environment(s) "PREPROD" for project "project123", available environments: DEV, staging-eu',
+      type: 'text',
+    } ])
   })
 
   it('set_public_variables returns the error when the branch moved on', async (t: it.TestContext) => {

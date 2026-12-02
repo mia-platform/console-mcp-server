@@ -120,7 +120,7 @@ Before calling this tool, ask the user to confirm the version name and the sourc
   GET_VERSION: `Get the details of a version of a project configuration: the commit it points to, its description and release note, and the revision it was created from. Version names can be found with the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool.`,
   DELETE_VERSION: `Delete a version of a project configuration. The revision the version was created from is not affected. \
 This is a destructive and irreversible operation: ALWAYS ask the user for explicit confirmation before calling this tool, stating the name of the version that will be deleted.`,
-  LIST_PUBLIC_VARIABLES: `List the public variables of a project configuration (the "Public Variables" page of the Console), with the value of each environment. \
+  LIST_PUBLIC_VARIABLES: `List the public variables of a project configuration (the "Public Variables" page of the Console), with the value of each environment, and the list of the environments defined by the project (every project has its own, with free ids). \
 The response also contains the commitId the variables were read on: pass it as expectedCommitId to the ${toolNames.SET_PUBLIC_VARIABLES} tool. Secret variables are never returned.`,
   SET_PUBLIC_VARIABLES: `Set the value of one or more public variables of a project configuration, for one or more environments. \
 The given values are merged by variable name and environment: nothing else is changed, and secret variables are never touched. \
@@ -195,7 +195,7 @@ Can be found in the tenantId field of the ${toolNames.LIST_TENANTS} tool.`,
   ENDPOINT_TARGET: `The target for the endpoint. For custom endpoints, this is the service name. For crud endpoints, this is the collection name.`,
   REVISION_NAME: `The name of the revision to create the version from. Can be found in the revisions field of the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool`,
   NEW_VERSION_NAME: 'The name of the version to create. It must be unique in the project and can contain only letters, numbers, underscores, dots, dashes and curly braces',
-  PUBLIC_VARIABLES: 'The variables to set: an object whose keys are variable names and whose values are objects mapping an environment id to the new string value, for example {"WEBSITE_VERSION": {"DEV": "1.1.33"}}. Environment ids must be the ones returned by the list_public_variables tool. A variable that does not exist yet is created.',
+  PUBLIC_VARIABLES: 'The variables to set: an object whose keys are variable names and whose values are objects mapping an environment id to the new string value, for example {"WEBSITE_VERSION": {"<envId>": "1.1.33"}}. Every project defines its own environments: use only the ids returned in the environments field of the list_public_variables tool. A variable that does not exist yet is created.',
   EXPECTED_COMMIT_ID: 'The commitId returned by the list_public_variables tool. The call fails if the branch has a different commit, to avoid overwriting newer changes.',
   DRY_RUN: 'When true nothing is saved and only the before/after comparison is returned. Defaults to true.',
   FROM_REF: 'The name of the revision to create the branch from',

@@ -116,10 +116,13 @@ export class BackendClient {
     return this.#client.get<Record<string, unknown>>(this.#projectRevisionsPath(projectID))
   }
 
-  // NOTE: the branch creation endpoint is the one used by the Console "Save on new branch" action,
-  // it still has to be verified against a live Console before release.
-  createProjectBranch (projectID: string, body: CreateBranchBody): Promise<CreatedBranch> {
-    return this.#client.post<CreatedBranch>(this.#projectBranchesPath(projectID), body)
+  // Same endpoints and body used by the Console frontend to create a branch ("Save on new branch"):
+  // projects with environment based configuration management create it through /revisions.
+  createProjectBranch (projectID: string, body: CreateBranchBody, environmentBased = false): Promise<CreatedBranch> {
+    const path = environmentBased
+      ? this.#projectRevisionsPath(projectID)
+      : this.#projectBranchesPath(projectID)
+    return this.#client.post<CreatedBranch>(path, body)
   }
 
   getProjectVersions (projectID: string): Promise<Record<string, unknown>> {
@@ -213,7 +216,7 @@ export class BackendClient {
   }
 
   #projectBranchesPath (projectID: string): string {
-    return `/api/backend/projects/${projectID}/branches`
+    return `/api/backend/projects/${projectID}/branches/`
   }
 
   #projectVersionsPath (projectID: string): string {

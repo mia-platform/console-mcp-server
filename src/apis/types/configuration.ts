@@ -105,6 +105,9 @@ export type PublicVariables = Record<string, Record<string, string>>
 
 export interface PublicVariablesListing {
   commitId: string
+
+  /** Environments of the project: any variable value can be set for one of these ids. */
+  environments: ProjectEnvironment[]
   variables: PublicVariables
 }
 
@@ -133,10 +136,15 @@ export interface SetPublicVariablesResult {
 }
 
 export interface CreateBranchBody {
-  name: string
-  ref: string
+  branchName: string
+  fromRef: string
 }
 
 export interface CreatedBranch {
   name: string
+}
+
+export interface ProjectEnvironment {
+  envId: string
+  label?: string
 }

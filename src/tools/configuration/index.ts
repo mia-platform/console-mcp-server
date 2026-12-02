@@ -19,8 +19,8 @@ import { z } from 'zod'
 import { Collections, ConfigMaps, ServiceAccounts, Services } from '@mia-platform/console-types'
 
 import { assertAiFeaturesEnabledForProject } from '../utils/validations'
-import { IAPIClient } from '../../apis/client'
 import { ResourcesToCreate } from '../../apis/types/configuration'
+import { IAPIClient, projectEnvironments } from '../../apis/client'
 import { paramsDescriptions, toolNames, toolsDescriptions } from '../descriptions'
 
 // Same pattern the Console API enforces on version (tag) names; also used for branch names.
@@ -524,6 +524,17 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
       try {
         const project = await client.projectInfo(projectId)
         await assertAiFeaturesEnabledForProject(client, project)
+
+        // Every Console project defines its own environments (not necessarily DEV, PREPROD, PROD):
+        // refuse unknown ids upfront so that a typo cannot create a value for a non existing environment.
+        const environmentIds = projectEnvironments(project).map(({ envId }) => envId)
+        if (environmentIds.length > 0) {
+          const unknown = [ ...new Set(Object.values(variables).flatMap((values) => Object.keys(values))) ].
+            filter((envId) => !environmentIds.includes(envId))
+          if (unknown.length > 0) {
+            throw new Error(`unknown environment(s) ${unknown.map((id) => `"${id}"`).join(', ')} for project "${projectId}", available environments: ${environmentIds.join(', ')}`)
+          }
+        }
 
         const result = await client.setPublicVariables(projectId, refId, variables, { expectedCommitId, dryRun })
         return {
