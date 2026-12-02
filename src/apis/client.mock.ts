@@ -18,7 +18,7 @@ import { ICompany } from './tenantClient.types'
 import { Template } from './types/governance'
 import { CatalogItemRelease, CatalogItemTypeDefinition, CatalogVersionedItem, IProject, ITenant } from '@mia-platform/console-types'
 import { CompareForDeployResponse, DeployType, PipelineStatus, TriggerDeployResponse } from './types/deploy'
-import { ConfigurationRefType, CreatedBranch, CreatedVersion, ProjectVersion, PublicVariables, PublicVariablesListing, ResourcesToCreate, RetrievedConfiguration, SaveConfigurationOptions, SaveResponse, SetPublicVariablesOptions, SetPublicVariablesResult } from './types/configuration'
+import { ConfigurationRefType, CreatedBranch, CreatedVersion, ProjectVersion, PublicVariablesChanges, PublicVariablesListing, ResourcesToCreate, RetrievedConfiguration, SaveConfigurationOptions, SaveResponse, SetPublicVariablesOptions, SetPublicVariablesResult } from './types/configuration'
 
 
 export interface APIClientMockFunctions {
@@ -57,11 +57,12 @@ export interface APIClientMockFunctions {
     releaseDescription?: string,
   ) => Promise<CreatedVersion>
   getVersionMockFn?: (projectID: string, versionName: string) => Promise<ProjectVersion>
-  listPublicVariablesMockFn?: (projectID: string, refID: string) => Promise<PublicVariablesListing>
+  listPublicVariablesMockFn?: (projectID: string, refID: string, refType?: ConfigurationRefType) => Promise<PublicVariablesListing>
   setPublicVariablesMockFn?: (
     projectID: string,
     refID: string,
-    variables: PublicVariables,
+    changes: PublicVariablesChanges,
+    environmentIds: string[],
     options: SetPublicVariablesOptions,
   ) => Promise<SetPublicVariablesResult>
   createBranchMockFn?: (projectID: string, fromRef: string, name: string) => Promise<CreatedBranch>
@@ -283,25 +284,26 @@ export class APIClientMock implements IAPIClient {
     return this.mocks.getVersionMockFn(projectID, versionName)
   }
 
-  async listPublicVariables (projectID: string, refID: string): Promise<PublicVariablesListing> {
+  async listPublicVariables (projectID: string, refID: string, refType?: ConfigurationRefType): Promise<PublicVariablesListing> {
     if (!this.mocks.listPublicVariablesMockFn) {
       throw new Error('listPublicVariablesMockFn not mocked')
     }
 
-    return this.mocks.listPublicVariablesMockFn(projectID, refID)
+    return this.mocks.listPublicVariablesMockFn(projectID, refID, refType)
   }
 
   async setPublicVariables (
     projectID: string,
     refID: string,
-    variables: PublicVariables,
+    changes: PublicVariablesChanges,
+    environmentIds: string[],
     options: SetPublicVariablesOptions,
   ): Promise<SetPublicVariablesResult> {
     if (!this.mocks.setPublicVariablesMockFn) {
       throw new Error('setPublicVariablesMockFn not mocked')
     }
 
-    return this.mocks.setPublicVariablesMockFn(projectID, refID, variables, options)
+    return this.mocks.setPublicVariablesMockFn(projectID, refID, changes, environmentIds, options)
   }
 
   async createBranch (projectID: string, fromRef: string, name: string): Promise<CreatedBranch> {

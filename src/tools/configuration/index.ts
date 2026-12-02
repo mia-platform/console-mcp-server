@@ -19,9 +19,11 @@ import { z } from 'zod'
 import { Collections, ConfigMaps, ServiceAccounts, Services } from '@mia-platform/console-types'
 
 import { assertAiFeaturesEnabledForProject } from '../utils/validations'
-import { ResourcesToCreate } from '../../apis/types/configuration'
-import { IAPIClient, projectEnvironments } from '../../apis/client'
+import { IAPIClient, projectEnvironments, PUBLIC_VARIABLE_NAME_REGEX, validatePublicVariablesChanges } from '../../apis/client'
 import { paramsDescriptions, toolNames, toolsDescriptions } from '../descriptions'
+import { PublicVariablesChanges, ResourcesToCreate } from '../../apis/types/configuration'
+
+const publicVariableNameError = `must start with an uppercase letter and contain only uppercase letters, digits and underscores (${PUBLIC_VARIABLE_NAME_REGEX.source})`
 
 // Same pattern the Console API enforces on version (tag) names; also used for branch names.
 const VERSION_NAME_PATTERN = /^[\w.{}-]+$/
@@ -479,13 +481,17 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
     {
       projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
       refId: z.string().describe(paramsDescriptions.REF_ID),
+      refType: z.enum([ 'revision', 'version' ]).optional().default('revision').describe(paramsDescriptions.REF_TYPE),
     },
-    async ({ projectId, refId }): Promise<CallToolResult> => {
+    async ({ projectId, refId, refType }): Promise<CallToolResult> => {
       try {
         const project = await client.projectInfo(projectId)
         await assertAiFeaturesEnabledForProject(client, project)
 
-        const listing = await client.listPublicVariables(projectId, refId)
+        const backendRefType = refType === 'version'
+          ? 'versions'
+          : 'revisions'
+        const listing = await client.listPublicVariables(projectId, refId, backendRefType)
         return {
           structuredContent: { ...listing },
           content: [
@@ -515,34 +521,42 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
     toolsDescriptions.SET_PUBLIC_VARIABLES,
     {
       projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
-      refId: z.string().describe(paramsDescriptions.REF_ID),
-      variables: z.record(z.string(), z.record(z.string(), z.string())).describe(paramsDescriptions.PUBLIC_VARIABLES),
+      refId: z.string().describe(paramsDescriptions.REVISION_ID),
+      upsert: z.array(z.object({
+        name: z.string().regex(PUBLIC_VARIABLE_NAME_REGEX, publicVariableNameError),
+        environments: z.record(z.string(), z.string()),
+      })).optional().describe(paramsDescriptions.PUBLIC_VARIABLES_UPSERT),
+      delete: z.array(z.string().regex(PUBLIC_VARIABLE_NAME_REGEX, publicVariableNameError)).optional().describe(paramsDescriptions.PUBLIC_VARIABLES_DELETE),
       expectedCommitId: z.string().describe(paramsDescriptions.EXPECTED_COMMIT_ID),
       dryRun: z.boolean().optional().default(true).describe(paramsDescriptions.DRY_RUN),
     },
-    async ({ projectId, refId, variables, expectedCommitId, dryRun }): Promise<CallToolResult> => {
+    async ({ projectId, refId, upsert, delete: toDelete, expectedCommitId, dryRun }): Promise<CallToolResult> => {
       try {
         const project = await client.projectInfo(projectId)
         await assertAiFeaturesEnabledForProject(client, project)
 
+        const changes: PublicVariablesChanges = { upsert, delete: toDelete }
+        validatePublicVariablesChanges(changes)
+
         // Every Console project defines its own environments (not necessarily DEV, PREPROD, PROD):
         // refuse unknown ids upfront so that a typo cannot create a value for a non existing environment.
         const environmentIds = projectEnvironments(project).map(({ envId }) => envId)
-        if (environmentIds.length > 0) {
-          const unknown = [ ...new Set(Object.values(variables).flatMap((values) => Object.keys(values))) ].
-            filter((envId) => !environmentIds.includes(envId))
-          if (unknown.length > 0) {
-            throw new Error(`unknown environment(s) ${unknown.map((id) => `"${id}"`).join(', ')} for project "${projectId}", available environments: ${environmentIds.join(', ')}`)
-          }
+        const requestedEnvIds = new Set((upsert || []).flatMap(({ environments }) => Object.keys(environments)))
+        const unknownEnvIds = [ ...requestedEnvIds ].filter((envId) => !environmentIds.includes(envId))
+        if (environmentIds.length > 0 && unknownEnvIds.length > 0) {
+          throw new Error(`unknown environments: ${unknownEnvIds.join(', ')}. Available environments: ${environmentIds.join(', ')}`)
         }
 
-        const result = await client.setPublicVariables(projectId, refId, variables, { expectedCommitId, dryRun })
+        const result = await client.setPublicVariables(projectId, refId, changes, environmentIds, { expectedCommitId, dryRun })
+        const summary = `Created: ${formatNames(result.created)}. Updated: ${formatNames(result.updated)}. Deleted: ${formatNames(result.deleted)}.`
         return {
           structuredContent: { ...result },
           content: [
             {
               type: 'text',
-              text: JSON.stringify(result),
+              text: result.saved
+                ? `Public variables saved successfully. ${summary} The changes take effect on the environments only after the next deploy. ${JSON.stringify(result)}`
+                : `Dry run, nothing was saved. ${summary} ${JSON.stringify(result)}`,
             },
           ],
         }
@@ -616,4 +630,10 @@ function refNames (refs: unknown): string[] {
     return []
   }
   return refs.map((ref) => (ref as { name?: unknown }).name).filter((name): name is string => typeof name === 'string')
+}
+
+function formatNames (names: string[]): string {
+  return names.length > 0
+    ? names.join(', ')
+    : 'none'
 }

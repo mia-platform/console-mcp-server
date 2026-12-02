@@ -20,6 +20,7 @@ import {
   Config as ConfigType,
   Endpoints,
   Listeners,
+  PublicVariable,
   ServiceAccounts,
   Services,
 } from '@mia-platform/console-types'
@@ -100,17 +101,37 @@ export interface ProjectVersion {
   metadata?: Record<string, unknown>
 }
 
-/** Public (unsecreted) variables: variable name -> value for each environment id (e.g. DEV, PREPROD, PROD). */
-export type PublicVariables = Record<string, Record<string, string>>
-
 export interface PublicVariablesListing {
   commitId: string
 
-  /** Environments of the project: any variable value can be set for one of these ids. */
+  /** Environments of the project: a value can be set for each of these ids. */
   environments: ProjectEnvironment[]
-  variables: PublicVariables
+  publicVariables: PublicVariable[]
 }
 
+export interface PublicVariableToUpsert {
+  name: string
+
+  /** Value of the variable keyed by environment id. */
+  environments: Record<string, string>
+}
+
+export interface PublicVariablesChanges {
+  upsert?: PublicVariableToUpsert[]
+  delete?: string[]
+}
+
+export interface PublicVariablesChangesSummary {
+  created: string[]
+  updated: string[]
+  deleted: string[]
+}
+
+export interface AppliedPublicVariablesChanges extends PublicVariablesChangesSummary {
+  publicVariables: PublicVariable[]
+}
+
+/** A single value that changes: `before` is missing when the variable has no value for the environment yet. */
 export interface PublicVariableChange {
   name: string
   environment: string
@@ -123,11 +144,11 @@ export interface SetPublicVariablesOptions {
   /** Commit the caller read the variables on: the save is refused if the branch moved on. */
   expectedCommitId: string
 
-  /** When true nothing is saved, only the before/after comparison is returned. */
+  /** When true nothing is saved, only the comparison is returned. */
   dryRun?: boolean
 }
 
-export interface SetPublicVariablesResult {
+export interface SetPublicVariablesResult extends PublicVariablesChangesSummary {
   dryRun: boolean
   saved: boolean
   previousCommitId: string

@@ -1662,19 +1662,34 @@ suite('public variables and branch tools', () => {
     }) as unknown as IProject,
     isAiFeaturesEnabledForTenantMockFn: async () => true,
   }
+  const noChangesResult = {
+    dryRun: true,
+    saved: false,
+    previousCommitId: 'c1',
+    created: [],
+    updated: [],
+    deleted: [],
+    changes: [],
+  }
 
   async function call (client: Client, name: string, args: Record<string, unknown>) {
     return client.request({ method: 'tools/call', params: { name, arguments: args } }, CallToolResultSchema)
   }
 
-  it('list_public_variables returns variables and commit id', async (t: it.TestContext) => {
-    const listing = { commitId: 'c1', environments: [ { envId: 'staging-eu' } ], variables: { WEBSITE_VERSION: { 'staging-eu': '1.0.0' } } }
-    const client = await getTestMCPServerClient({ ...baseMocks, listPublicVariablesMockFn: async () => listing })
+  it('list_public_variables returns variables, environments and commit id', async (t: it.TestContext) => {
+    const listing = {
+      commitId: 'c1',
+      environments: [ { envId: 'staging-eu' } ],
+      publicVariables: [ { name: 'WEBSITE_VERSION', environments: { 'staging-eu': { value: '1.0.0' } } } ],
+    }
+    const listPublicVariablesMockFn = mock.fn(async () => listing)
+    const client = await getTestMCPServerClient({ ...baseMocks, listPublicVariablesMockFn })
 
-    const result = await call(client, 'list_public_variables', { projectId: testProjectId, refId: 'main' })
+    const result = await call(client, 'list_public_variables', { projectId: testProjectId, refId: 'main', refType: 'version' })
 
     t.assert.ok(!result.isError)
     t.assert.deepEqual(result.structuredContent, listing)
+    t.assert.deepEqual(listPublicVariablesMockFn.mock.calls[0].arguments, [ testProjectId, 'main', 'versions' ])
   })
 
   it('list_public_variables returns error - if AI features are not enabled', async (t: it.TestContext) => {
@@ -1689,14 +1704,14 @@ suite('public variables and branch tools', () => {
     } ])
   })
 
-  it('set_public_variables defaults to dry run', async (t: it.TestContext) => {
-    const setPublicVariablesMockFn = mock.fn(async () => ({ dryRun: true, saved: false, previousCommitId: 'c1', changes: [] }))
+  it('set_public_variables defaults to dry run and passes the project environments', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
     const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
 
     const result = await call(client, 'set_public_variables', {
       projectId: testProjectId,
       refId: 'feature-x',
-      variables: { WEBSITE_VERSION: { DEV: '1.1.33' } },
+      upsert: [ { name: 'WEBSITE_VERSION', environments: { DEV: '1.1.33' } } ],
       expectedCommitId: 'c1',
     })
 
@@ -1704,41 +1719,37 @@ suite('public variables and branch tools', () => {
     t.assert.deepEqual(setPublicVariablesMockFn.mock.calls[0].arguments, [
       testProjectId,
       'feature-x',
-      { WEBSITE_VERSION: { DEV: '1.1.33' } },
+      { upsert: [ { name: 'WEBSITE_VERSION', environments: { DEV: '1.1.33' } } ], delete: undefined },
+      [ 'DEV', 'staging-eu' ],
       { expectedCommitId: 'c1', dryRun: true },
     ])
   })
 
-  it('set_public_variables saves when dryRun is false', async (t: it.TestContext) => {
-    const expected = {
-      dryRun: false,
-      saved: true,
-      previousCommitId: 'c1',
-      commitId: 'c2',
-      changes: [ { name: 'WEBSITE_VERSION', environment: 'DEV', before: '1.0.0', after: '1.1.33' } ],
-    }
+  it('set_public_variables saves when dryRun is false and supports delete', async (t: it.TestContext) => {
+    const expected = { ...noChangesResult, dryRun: false, saved: true, commitId: 'c2', deleted: [ 'OLD_VAR' ] }
     const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn: async () => expected })
 
     const result = await call(client, 'set_public_variables', {
       projectId: testProjectId,
       refId: 'feature-x',
-      variables: { WEBSITE_VERSION: { DEV: '1.1.33' } },
+      delete: [ 'OLD_VAR' ],
       expectedCommitId: 'c1',
       dryRun: false,
     })
 
     t.assert.ok(!result.isError)
     t.assert.deepEqual(result.structuredContent, expected)
+    t.assert.match((result.content as { text: string }[])[0].text, /^Public variables saved successfully\. Created: none\. Updated: none\. Deleted: OLD_VAR\./)
   })
 
   it('set_public_variables accepts any environment defined by the project', async (t: it.TestContext) => {
-    const setPublicVariablesMockFn = mock.fn(async () => ({ dryRun: true, saved: false, previousCommitId: 'c1', changes: [] }))
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
     const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
 
     const result = await call(client, 'set_public_variables', {
       projectId: testProjectId,
       refId: 'main',
-      variables: { A: { 'staging-eu': '1' } },
+      upsert: [ { name: 'A', environments: { 'staging-eu': '1' } } ],
       expectedCommitId: 'c1',
     })
 
@@ -1747,22 +1758,52 @@ suite('public variables and branch tools', () => {
   })
 
   it('set_public_variables returns error - if an environment does not exist in the project', async (t: it.TestContext) => {
-    const setPublicVariablesMockFn = mock.fn(async () => ({ dryRun: true, saved: false, previousCommitId: 'c1', changes: [] }))
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
     const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
 
     const result = await call(client, 'set_public_variables', {
       projectId: testProjectId,
       refId: 'main',
-      variables: { A: { PREPROD: '1' } },
+      upsert: [ { name: 'A', environments: { PREPROD: '1' } } ],
       expectedCommitId: 'c1',
     })
 
     t.assert.ok(result.isError)
     t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 0)
     t.assert.deepEqual(result.content, [ {
-      text: 'Error setting public variables: unknown environment(s) "PREPROD" for project "project123", available environments: DEV, staging-eu',
+      text: 'Error setting public variables: unknown environments: PREPROD. Available environments: DEV, staging-eu',
       type: 'text',
     } ])
+  })
+
+  it('set_public_variables returns error - if no change is requested', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', { projectId: testProjectId, refId: 'main', expectedCommitId: 'c1' })
+
+    t.assert.ok(result.isError)
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 0)
+    t.assert.deepEqual(result.content, [ {
+      text: 'Error setting public variables: at least one public variable to upsert or delete is required',
+      type: 'text',
+    } ])
+  })
+
+  it('set_public_variables rejects invalid variable names', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    await t.assert.rejects(
+      async () => await call(client, 'set_public_variables', {
+        projectId: testProjectId,
+        refId: 'main',
+        upsert: [ { name: 'lower_case', environments: { DEV: '1' } } ],
+        expectedCommitId: 'c1',
+      }),
+      { message: /must start with an uppercase letter/ },
+    )
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 0)
   })
 
   it('set_public_variables returns the error when the branch moved on', async (t: it.TestContext) => {
@@ -1776,7 +1817,7 @@ suite('public variables and branch tools', () => {
     const result = await call(client, 'set_public_variables', {
       projectId: testProjectId,
       refId: 'main',
-      variables: { A: { DEV: '1' } },
+      delete: [ 'A' ],
       expectedCommitId: 'old',
       dryRun: false,
     })
