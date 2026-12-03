@@ -50,9 +50,8 @@ export const toolNames = {
   CREATE_VERSION: 'create_version',
   GET_VERSION: 'get_version',
   DELETE_VERSION: 'delete_version',
-  LIST_PUBLIC_VARIABLES: 'list_public_variables',
   SET_PUBLIC_VARIABLES: 'set_public_variables',
-  CREATE_BRANCH: 'create_branch',
+  CREATE_REVISION: 'create_revision',
 
   // runtime tools
   LIST_PODS: 'list_pods',
@@ -110,7 +109,7 @@ This is a disruptive operation: ALWAYS ask the user for explicit confirmation be
   // configuration management tools
   LIST_CONFIGURATION_REVISIONS: 'List all the available revisions and tags for a project configuration',
   CONFIGURATION_TO_SAVE: 'Save the configuration for a project.',
-  GET_CONFIGURATION: 'Get the actual configuration for a project for a specific revision or tag',
+  GET_CONFIGURATION: `Get the actual configuration for a project for a specific revision or tag. The public variables, with a value for each environment, are in the unsecretedVariables field.`,
   CREATE_COLLECTION: `Create a new CRUD collection in a project. This tool accepts the collection name and user-defined fields, then automatically generates the complete collection structure including all mandatory fields (_id, creatorId, createdAt, updaterId, updatedAt, __STATE__), indexes, internal endpoints, and tags. If the crud-service does not exist in the project, it should be created first using the ${toolNames.CREATE_SERVICE_FROM_MARKETPLACE} tool.`,
   CREATE_ENDPOINTS: 'Create endpoints in a Mia-Platform Console project. This tool accepts endpoint type (custom or crud), name, and target (service name for custom endpoints or collection name for crud endpoints), then automatically generates the complete endpoint structure with all required fields, routes, and configurations.',
   CREATE_VERSION: `Create a new version of a project configuration starting from a revision. \
@@ -120,21 +119,19 @@ Before calling this tool, ask the user to confirm the version name and the sourc
   GET_VERSION: `Get the details of a version of a project configuration: the commit it points to, its description and release note, and the revision it was created from. Version names can be found with the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool.`,
   DELETE_VERSION: `Delete a version of a project configuration. The revision the version was created from is not affected. \
 This is a destructive and irreversible operation: ALWAYS ask the user for explicit confirmation before calling this tool, stating the name of the version that will be deleted.`,
-  LIST_PUBLIC_VARIABLES: `List the public variables of a project for a specific revision or tag. \
-Public variables are non-secret key/value pairs with a value for each environment, which can be interpolated in the project configuration. \
-Each variable has a name and an environments object keyed by environment id, holding the value for that environment; variables flagged readOnly cannot be changed. \
-The response also contains the environments defined by the project (every project has its own, with free ids) and the commitId the variables were read on: pass it as expectedCommitId to the ${toolNames.SET_PUBLIC_VARIABLES} tool. \
-Secret variables are not returned by this tool.`,
   SET_PUBLIC_VARIABLES: `Create, update or delete public variables of a project in a revision, saving a new version of the project configuration. \
+Public variables are non-secret key/value pairs with a value for each environment, which can be interpolated in the project configuration. \
+The current ones are in the unsecretedVariables field of the ${toolNames.GET_CONFIGURATION} tool (variables flagged readOnly cannot be changed), and the environment ids are in the environments field of the ${toolNames.GET_PROJECT_INFO} tool. \
 The tool takes only the changes to apply: the latest configuration is read and saved within the same call, and variables not listed are left untouched. \
 - upsert: for each variable, the value to set for each listed environment. If the variable exists, only the listed environments are changed and the values of other environments are kept; otherwise it is created. Every created or updated variable is saved with an entry for each project environment: environments without a value get an empty value. \
 - delete: names of the variables to remove. \
-All changes are validated before saving and the call fails without saving anything if: no change is requested, a name is invalid or repeated, a variable is both upserted and deleted, a variable to delete does not exist, a read-only variable would be modified or deleted, an environment id does not belong to the project, or the revision moved on after ${toolNames.LIST_PUBLIC_VARIABLES} read it (expectedCommitId does not match the current commit). \
-ALWAYS call it first with dryRun true and show the user the comparison (created, updated and deleted variables, and each value before and after); only after the user confirms call it again with dryRun false. \
+All changes are validated before saving and the call fails without saving anything if: no change is requested, a name is invalid or repeated, a variable is both upserted and deleted, a variable to delete does not exist, a read-only variable would be modified or deleted, or an environment id does not belong to the project. \
+The response lists the created, updated and deleted variables and each value before and after. \
 Saving does not deploy: the changes take effect on the environments only after the next deploy, which can be done with the ${toolNames.DEPLOY_PROJECT} tool. \
-Prefer a dedicated revision created with ${toolNames.CREATE_BRANCH} to changing the main one directly.`,
-  CREATE_BRANCH: `Create a new branch (revision) of a project configuration starting from an existing revision, like the "Save on new branch" action of the Console. \
-The source revision must exist: revisions can be found with the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool. Before calling this tool, ask the user to confirm the branch name and the source revision.`,
+Before calling this tool, always list the changes to the user (variables to create, update with their environment values, and delete) and ask for an explicit confirmation. \
+Prefer a dedicated revision created with ${toolNames.CREATE_REVISION} to changing the main one directly.`,
+  CREATE_REVISION: `Create a new revision of a project configuration starting from an existing revision, like the "Create new revision" action of the Console. \
+The source revision must exist: revisions can be found with the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool. Before calling this tool, ask the user to confirm the revision name and the source revision.`,
 }
 
 export const paramsDescriptions = {
@@ -202,12 +199,10 @@ Can be found in the tenantId field of the ${toolNames.LIST_TENANTS} tool.`,
   REVISION_NAME: `The name of the revision to create the version from. Can be found in the revisions field of the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool`,
   NEW_VERSION_NAME: 'The name of the version to create. It must be unique in the project and can contain only letters, numbers, underscores, dots, dashes and curly braces',
   REVISION_ID: `The revision to save the changes to. Can be found in the revisions field of the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool`,
-  PUBLIC_VARIABLES_UPSERT: `The public variables to create or update. Each item has a name (uppercase letters, digits and underscores, starting with a letter, e.g. "API_BASE_URL") and an environments object mapping each environment id to the value to set, e.g. {"name": "API_BASE_URL", "environments": {"DEV": "https://dev.example.com", "PROD": "https://example.com"}}. Use only the environment ids returned in the environments field of the ${toolNames.LIST_PUBLIC_VARIABLES} tool. Environments not listed keep their current value, or get an empty value if they have none.`,
+  PUBLIC_VARIABLES_UPSERT: `The public variables to create or update. Each item has a name (uppercase letters, digits and underscores, starting with a letter, e.g. "API_BASE_URL") and an environments object mapping each environment id to the value to set, e.g. {"name": "API_BASE_URL", "environments": {"DEV": "https://dev.example.com", "PROD": "https://example.com"}}. Environment ids can be found in the environments field of the ${toolNames.GET_PROJECT_INFO} tool. Environments not listed keep their current value, or get an empty value if they have none.`,
   PUBLIC_VARIABLES_DELETE: 'The names of the public variables to delete. Each variable must exist and must not be read-only.',
-  EXPECTED_COMMIT_ID: 'The commitId returned by the list_public_variables tool. The call fails if the branch has a different commit, to avoid overwriting newer changes.',
-  DRY_RUN: 'When true nothing is saved and only the before/after comparison is returned. Defaults to true.',
-  FROM_REF: 'The name of the revision to create the branch from',
-  NEW_BRANCH_NAME: 'The name of the branch to create. It must not exist yet in the project',
+  FROM_REF: 'The name of the revision to create the new revision from',
+  NEW_REVISION_NAME: 'The name of the revision to create. It must not exist yet in the project',
   VERSION_NAME: `The name of the version. Can be found in the versions field of the ${toolNames.LIST_CONFIGURATION_REVISIONS} tool`,
   VERSION_MESSAGE: 'Optional message describing the version',
   VERSION_RELEASE_DESCRIPTION: 'Optional release note of the version',

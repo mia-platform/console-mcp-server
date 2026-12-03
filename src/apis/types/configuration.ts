@@ -101,14 +101,6 @@ export interface ProjectVersion {
   metadata?: Record<string, unknown>
 }
 
-export interface PublicVariablesListing {
-  commitId: string
-
-  /** Environments of the project: a value can be set for each of these ids. */
-  environments: ProjectEnvironment[]
-  publicVariables: PublicVariable[]
-}
-
 export interface PublicVariableToUpsert {
   name: string
 
@@ -139,29 +131,19 @@ export interface PublicVariableChange {
   after: string
 }
 
-export interface SetPublicVariablesOptions {
-
-  /** Commit the caller read the variables on: the save is refused if the branch moved on. */
-  expectedCommitId: string
-
-  /** When true nothing is saved, only the comparison is returned. */
-  dryRun?: boolean
-}
-
 export interface SetPublicVariablesResult extends PublicVariablesChangesSummary {
-  dryRun: boolean
-  saved: boolean
-  previousCommitId: string
-  commitId?: string
+
+  /** Id of the commit created by the save. */
+  commitId: string
   changes: PublicVariableChange[]
 }
 
-export interface CreateBranchBody {
+export interface CreateRevisionBody {
   branchName: string
   fromRef: string
 }
 
-export interface CreatedBranch {
+export interface CreatedRevision {
   name: string
 }
 

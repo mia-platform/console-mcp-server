@@ -23,9 +23,9 @@ import { HTTPClient } from './http-client'
 import {
   ConfigToSave,
   ConfigurationRefType,
-  CreateBranchBody,
-  CreatedBranch,
+  CreatedRevision,
   CreatedVersion,
+  CreateRevisionBody,
   CreateVersionBody,
   ProjectVersion,
   RetrievedConfiguration,
@@ -116,13 +116,16 @@ export class BackendClient {
     return this.#client.get<Record<string, unknown>>(this.#projectRevisionsPath(projectID))
   }
 
-  // Same endpoints and body used by the Console frontend to create a branch ("Save on new branch"):
-  // projects with environment based configuration management create it through /revisions.
-  createProjectBranch (projectID: string, body: CreateBranchBody, environmentBased = false): Promise<CreatedBranch> {
-    const path = environmentBased
-      ? this.#projectRevisionsPath(projectID)
-      : this.#projectBranchesPath(projectID)
-    return this.#client.post<CreatedBranch>(path, body)
+  // Same endpoint and body used by the Console frontend to create a revision
+  // in projects with the legacy workflow, where revisions are branches
+  createProjectBranch (projectId: string, body: CreateRevisionBody): Promise<CreatedRevision> {
+    return this.#client.post<CreatedRevision>(this.#projectBranchesPath(projectId), body)
+  }
+
+  // Same endpoint and body used by the Console frontend to create a revision
+  // in projects with the enhanced workflow
+  createProjectRevision (projectId: string, body: CreateRevisionBody): Promise<CreatedRevision> {
+    return this.#client.post<CreatedRevision>(this.#projectRevisionsPath(projectId), body)
   }
 
   getProjectVersions (projectID: string): Promise<Record<string, unknown>> {
@@ -215,8 +218,8 @@ export class BackendClient {
     return `/api/backend/projects/${projectID}/revisions`
   }
 
-  #projectBranchesPath (projectID: string): string {
-    return `/api/backend/projects/${projectID}/branches/`
+  #projectBranchesPath (projectId: string): string {
+    return `/api/backend/projects/${projectId}/branches/`
   }
 
   #projectVersionsPath (projectID: string): string {

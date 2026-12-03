@@ -25,7 +25,7 @@ import { PublicVariablesChanges, ResourcesToCreate } from '../../apis/types/conf
 
 const publicVariableNameError = `must start with an uppercase letter and contain only uppercase letters, digits and underscores (${PUBLIC_VARIABLE_NAME_REGEX.source})`
 
-// Same pattern the Console API enforces on version (tag) names; also used for branch names.
+// Same pattern the Console API enforces on version (tag) names; also used for revision names.
 const VERSION_NAME_PATTERN = /^[\w.{}-]+$/
 
 export function addConfigurationCapabilities (server: McpServer, client: IAPIClient) {
@@ -476,47 +476,6 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
   )
 
   server.tool(
-    toolNames.LIST_PUBLIC_VARIABLES,
-    toolsDescriptions.LIST_PUBLIC_VARIABLES,
-    {
-      projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
-      refId: z.string().describe(paramsDescriptions.REF_ID),
-      refType: z.enum([ 'revision', 'version' ]).optional().default('revision').describe(paramsDescriptions.REF_TYPE),
-    },
-    async ({ projectId, refId, refType }): Promise<CallToolResult> => {
-      try {
-        const project = await client.projectInfo(projectId)
-        await assertAiFeaturesEnabledForProject(client, project)
-
-        const backendRefType = refType === 'version'
-          ? 'versions'
-          : 'revisions'
-        const listing = await client.listPublicVariables(projectId, refId, backendRefType)
-        return {
-          structuredContent: { ...listing },
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify(listing),
-            },
-          ],
-        }
-      } catch (error) {
-        const err = error as Error
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: `Error fetching public variables: ${err.message}`,
-            },
-          ],
-        }
-      }
-    },
-  )
-
-  server.tool(
     toolNames.SET_PUBLIC_VARIABLES,
     toolsDescriptions.SET_PUBLIC_VARIABLES,
     {
@@ -527,10 +486,8 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
         environments: z.record(z.string(), z.string()),
       })).optional().describe(paramsDescriptions.PUBLIC_VARIABLES_UPSERT),
       delete: z.array(z.string().regex(PUBLIC_VARIABLE_NAME_REGEX, publicVariableNameError)).optional().describe(paramsDescriptions.PUBLIC_VARIABLES_DELETE),
-      expectedCommitId: z.string().describe(paramsDescriptions.EXPECTED_COMMIT_ID),
-      dryRun: z.boolean().optional().default(true).describe(paramsDescriptions.DRY_RUN),
     },
-    async ({ projectId, refId, upsert, delete: toDelete, expectedCommitId, dryRun }): Promise<CallToolResult> => {
+    async ({ projectId, refId, upsert, delete: toDelete }): Promise<CallToolResult> => {
       try {
         const project = await client.projectInfo(projectId)
         await assertAiFeaturesEnabledForProject(client, project)
@@ -547,16 +504,13 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
           throw new Error(`unknown environments: ${unknownEnvIds.join(', ')}. Available environments: ${environmentIds.join(', ')}`)
         }
 
-        const result = await client.setPublicVariables(projectId, refId, changes, environmentIds, { expectedCommitId, dryRun })
-        const summary = `Created: ${formatNames(result.created)}. Updated: ${formatNames(result.updated)}. Deleted: ${formatNames(result.deleted)}.`
+        const result = await client.setPublicVariables(projectId, refId, changes, environmentIds)
         return {
           structuredContent: { ...result },
           content: [
             {
               type: 'text',
-              text: result.saved
-                ? `Public variables saved successfully. ${summary} The changes take effect on the environments only after the next deploy. ${JSON.stringify(result)}`
-                : `Dry run, nothing was saved. ${summary} ${JSON.stringify(result)}`,
+              text: `Public variables saved successfully. Created: ${formatNames(result.created)}. Updated: ${formatNames(result.updated)}. Deleted: ${formatNames(result.deleted)}. The changes take effect on the environments only after the next deploy. ${JSON.stringify(result)}`,
             },
           ],
         }
@@ -576,12 +530,12 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
   )
 
   server.tool(
-    toolNames.CREATE_BRANCH,
-    toolsDescriptions.CREATE_BRANCH,
+    toolNames.CREATE_REVISION,
+    toolsDescriptions.CREATE_REVISION,
     {
       projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
       fromRef: z.string().describe(paramsDescriptions.FROM_REF),
-      name: z.string().regex(VERSION_NAME_PATTERN).describe(paramsDescriptions.NEW_BRANCH_NAME),
+      name: z.string().regex(VERSION_NAME_PATTERN).describe(paramsDescriptions.NEW_REVISION_NAME),
     },
     async ({ projectId, fromRef, name }): Promise<CallToolResult> => {
       try {
@@ -593,19 +547,19 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
         const { revisions } = await client.getConfigurationRevisions(projectId)
         const revisionNames = refNames(revisions)
         if (revisionNames.includes(name)) {
-          throw new Error(`branch "${name}" already exists in project "${projectId}", choose a different name`)
+          throw new Error(`revision "${name}" already exists in project "${projectId}", choose a different name`)
         }
         if (!revisionNames.includes(fromRef)) {
           throw new Error(`revision "${fromRef}" not found in project "${projectId}", available revisions: ${revisionNames.join(', ')}`)
         }
 
-        const created = await client.createBranch(projectId, fromRef, name)
+        const created = await client.createRevision(projectId, fromRef, name)
         return {
           structuredContent: { ...created },
           content: [
             {
               type: 'text',
-              text: `Branch "${created.name ?? name}" created successfully from revision "${fromRef}".`,
+              text: `Revision "${created.name ?? name}" created successfully from revision "${fromRef}".`,
             },
           ],
         }
@@ -616,7 +570,7 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
           content: [
             {
               type: 'text',
-              text: `Error creating branch "${name}": ${err.message}`,
+              text: `Error creating revision "${name}": ${err.message}`,
             },
           ],
         }

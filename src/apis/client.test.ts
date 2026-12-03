@@ -885,12 +885,9 @@ suite('set public variables', () => {
         { name: 'API_URL', environments: { DEV: 'https://new-dev.api' } },
         { name: 'NEW_VAR', environments: { PROD: 'value' } },
       ],
-    }, [ 'DEV', 'PROD' ], { expectedCommitId: 'previous-commit-id' })
+    }, [ 'DEV', 'PROD' ])
 
     t.assert.deepStrictEqual(result, {
-      dryRun: false,
-      saved: true,
-      previousCommitId: 'previous-commit-id',
       commitId: 'new-commit-id',
       created: [ 'NEW_VAR' ],
       updated: [ 'API_URL' ],
@@ -933,7 +930,7 @@ suite('set public variables', () => {
       })
 
     const client = new APIClient(mockedEndpoint, {})
-    const result = await client.setPublicVariables(projectId, refId, { delete: [ 'API_URL' ] }, [ 'DEV', 'PROD' ], { expectedCommitId: 'previous-commit-id' })
+    const result = await client.setPublicVariables(projectId, refId, { delete: [ 'API_URL' ] }, [ 'DEV', 'PROD' ])
 
     t.assert.deepStrictEqual(result.deleted, [ 'API_URL' ])
     t.assert.deepStrictEqual(savedBody?.config.unsecretedVariables, [ currentConfiguration.unsecretedVariables[1] ])
@@ -946,46 +943,10 @@ suite('set public variables', () => {
 
     const client = new APIClient(mockedEndpoint, {})
     await t.assert.rejects(
-      async () => await client.setPublicVariables(projectId, refId, { delete: [ 'LOCKED' ] }, [ 'DEV', 'PROD' ], { expectedCommitId: 'previous-commit-id' }),
+      async () => await client.setPublicVariables(projectId, refId, { delete: [ 'LOCKED' ] }, [ 'DEV', 'PROD' ]),
       { message: 'read-only public variables cannot be modified or deleted: LOCKED' },
     )
     // no POST interceptor is registered and net connect is disabled: reaching the save would fail differently
-    t.assert.deepStrictEqual(agent.pendingInterceptors(), [])
-  })
-
-  test('dry run returns the comparison without saving', async (t: TestContext) => {
-    interceptToggles()
-    agent.get(mockedEndpoint).intercept({ path: configurationPath, method: 'GET' }).
-      reply(200, currentConfiguration)
-
-    const client = new APIClient(mockedEndpoint, {})
-    const result = await client.setPublicVariables(projectId, refId, {
-      upsert: [ { name: 'API_URL', environments: { DEV: 'https://new-dev.api' } } ],
-    }, [ 'DEV', 'PROD' ], { expectedCommitId: 'previous-commit-id', dryRun: true })
-
-    t.assert.deepStrictEqual(result, {
-      dryRun: true,
-      saved: false,
-      previousCommitId: 'previous-commit-id',
-      created: [],
-      updated: [ 'API_URL' ],
-      deleted: [],
-      changes: [ { name: 'API_URL', environment: 'DEV', before: 'https://dev.api', after: 'https://new-dev.api' } ],
-    })
-    // no POST interceptor is registered and net connect is disabled: reaching the save would fail
-    t.assert.deepStrictEqual(agent.pendingInterceptors(), [])
-  })
-
-  test('refuses to save when the configuration moved on after it was read', async (t: TestContext) => {
-    interceptToggles()
-    agent.get(mockedEndpoint).intercept({ path: configurationPath, method: 'GET' }).
-      reply(200, currentConfiguration)
-
-    const client = new APIClient(mockedEndpoint, {})
-    await t.assert.rejects(
-      async () => await client.setPublicVariables(projectId, refId, { delete: [ 'API_URL' ] }, [ 'DEV', 'PROD' ], { expectedCommitId: 'older-commit-id' }),
-      { message: /changed after it was read: expected commit "older-commit-id", current commit "previous-commit-id"/ },
-    )
     t.assert.deepStrictEqual(agent.pendingInterceptors(), [])
   })
 
@@ -1006,5 +967,52 @@ suite('set public variables', () => {
 
     t.assert.strictEqual(savedBody?.title, '[mcp] created resources')
     t.assert.deepStrictEqual(savedBody?.config.unsecretedVariables, currentConfiguration.unsecretedVariables)
+  })
+})
+
+suite('create revision', () => {
+  const mockedEndpoint = 'http://localhost:3000'
+  const projectId = 'test-project-id'
+  let agent: MockAgent
+
+  beforeEach(() => {
+    agent = new MockAgent()
+    agent.disableNetConnect()
+    setGlobalDispatcher(agent)
+  })
+
+  function interceptToggles (enhancedWorkflow: boolean) {
+    agent.get(mockedEndpoint).intercept({
+      path: '/api/feature-toggles',
+      method: 'GET',
+      query: {
+        projectId,
+        featureToggleIds: 'ENABLE_CONF_GENERATION_ON_DEPLOY',
+      },
+    }).reply(200, { ENABLE_CONF_GENERATION_ON_DEPLOY: enhancedWorkflow })
+  }
+
+  test('creates a revision with the enhanced workflow', async (t: TestContext) => {
+    interceptToggles(true)
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/revisions`,
+      method: 'POST',
+      body: JSON.stringify({ branchName: 'feature-x', fromRef: 'main' }),
+    }).reply(200, { name: 'feature-x' })
+
+    const client = new APIClient(mockedEndpoint, {})
+    t.assert.deepStrictEqual(await client.createRevision(projectId, 'main', 'feature-x'), { name: 'feature-x' })
+  })
+
+  test('creates a branch with the legacy workflow', async (t: TestContext) => {
+    interceptToggles(false)
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/branches/`,
+      method: 'POST',
+      body: JSON.stringify({ branchName: 'feature-x', fromRef: 'main' }),
+    }).reply(200, {})
+
+    const client = new APIClient(mockedEndpoint, {})
+    t.assert.deepStrictEqual(await client.createRevision(projectId, 'main', 'feature-x'), { name: 'feature-x' })
   })
 })

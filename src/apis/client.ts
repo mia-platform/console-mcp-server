@@ -47,19 +47,17 @@ import {
   Config,
   ConfigToSave,
   ConfigurationRefType,
-  CreatedBranch,
+  CreatedRevision,
   CreatedVersion,
   DockerSuggestionPrefix,
   ProjectEnvironment,
   ProjectVersion,
   PublicVariableChange,
   PublicVariablesChanges,
-  PublicVariablesListing,
   ResourcesToCreate,
   RetrievedConfiguration,
   SaveConfigurationOptions,
   SaveResponse,
-  SetPublicVariablesOptions,
   SetPublicVariablesResult,
 } from './types/configuration'
 import { BackendClient, BackendClientInternal } from './backendClient'
@@ -76,6 +74,7 @@ export const DEFAULT_DOCUMENTATION_PATH = '/documentation/json'
 const DEFAULT_SAVE_TITLE = '[mcp] created resources'
 const PUBLIC_VARIABLES_SAVE_TITLE = '[mcp] updated public variables'
 export const PUBLIC_VARIABLE_NAME_REGEX = new RegExp(variableKey.pattern)
+const ENABLE_CONF_GENERATION_ON_DEPLOY = 'ENABLE_CONF_GENERATION_ON_DEPLOY'
 const ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT = 'ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT'
 const { DOCKER_IMAGE_NAME_SUGGESTION_TYPES, ServiceTypes, EndpointTypes, Verbs } = constants
 
@@ -143,15 +142,13 @@ export interface IAPIClient {
   ): Promise<CreatedVersion>
   getVersion(projectID: string, versionName: string): Promise<ProjectVersion>
   deleteVersion(projectID: string, versionName: string): Promise<void>
-  listPublicVariables(projectID: string, refID: string, refType?: ConfigurationRefType): Promise<PublicVariablesListing>
   setPublicVariables(
-    projectID: string,
-    refID: string,
+    projectId: string,
+    refId: string,
     changes: PublicVariablesChanges,
     environmentIds: string[],
-    options: SetPublicVariablesOptions,
   ): Promise<SetPublicVariablesResult>
-  createBranch(projectID: string, fromRef: string, name: string): Promise<CreatedBranch>
+  createRevision(projectId: string, fromRef: string, name: string): Promise<CreatedRevision>
   // #endregion
 
   // #region Deploy Methods
@@ -392,66 +389,36 @@ export class APIClient implements IAPIClient {
     resourcesToCreate: ResourcesToCreate,
     options?: SaveConfigurationOptions,
   ): Promise<SaveResponse> {
-    const { response } = await this.#saveUpdatedConfiguration(
+    return this.#saveUpdatedConfiguration(
       prjID,
       refID,
       DEFAULT_SAVE_TITLE,
       (currentConfig) => mergeConfigWithResources(currentConfig, resourcesToCreate, options),
     )
-    return response as SaveResponse
-  }
-
-  async listPublicVariables (
-    projectID: string,
-    refID: string,
-    refType: ConfigurationRefType = 'revisions',
-  ): Promise<PublicVariablesListing> {
-    const currentConfig = await this.getConfiguration(projectID, refID, refType)
-    const project = await this.projectInfo(projectID)
-    return {
-      commitId: currentConfig.commitId ?? '',
-      environments: projectEnvironments(project),
-      publicVariables: currentConfig.unsecretedVariables || [],
-    }
   }
 
   async setPublicVariables (
-    prjID: string,
-    refID: string,
+    prId: string,
+    refId: string,
     changes: PublicVariablesChanges,
     environmentIds: string[],
-    options: SetPublicVariablesOptions,
   ): Promise<SetPublicVariablesResult> {
-    const dryRun = options.dryRun ?? false
     let applied: AppliedPublicVariablesChanges | undefined
     let previousVariables: PublicVariable[] = []
-    let previousCommitId = ''
-    const { response } = await this.#saveUpdatedConfiguration(
-      prjID,
-      refID,
+    const saveResponse = await this.#saveUpdatedConfiguration(
+      prId,
+      refId,
       PUBLIC_VARIABLES_SAVE_TITLE,
       (currentConfig) => {
-        // The backend does not reject saves based on a stale `previousSave`, so the commit the caller
-        // read the variables on is checked here, within the same read and save call.
-        if (!currentConfig.commitId || currentConfig.commitId !== options.expectedCommitId) {
-          throw new Error(`the configuration of "${refID}" changed after it was read: expected commit "${options.expectedCommitId}", ` +
-            `current commit "${currentConfig.commitId}". Read the public variables again before changing them`)
-        }
-
-        previousCommitId = currentConfig.commitId
         previousVariables = currentConfig.unsecretedVariables || []
         applied = applyPublicVariablesChanges(previousVariables, changes, environmentIds)
         return { ...currentConfig, unsecretedVariables: applied.publicVariables }
       },
-      { dryRun },
     )
 
     const { created, updated, deleted, publicVariables } = applied as AppliedPublicVariablesChanges
     return {
-      dryRun,
-      saved: response !== undefined,
-      previousCommitId,
-      ...response && { commitId: response.id },
+      commitId: saveResponse.id,
       created,
       updated,
       deleted,
@@ -463,21 +430,19 @@ export class APIClient implements IAPIClient {
    * Reads the latest configuration of the given ref, builds the new configuration from it and saves it.
    * The read and the save happen within the same call to keep the window for concurrent changes as small
    * as possible: the backend does not reject saves based on a stale `previousSave`.
-   * Any error thrown by `buildConfig` aborts the operation before anything is saved; with `dryRun` the new
-   * configuration is built (so every check runs) but not saved.
+   * Any error thrown by `buildConfig` aborts the operation before anything is saved.
    */
   async #saveUpdatedConfiguration (
-    prjID: string,
-    refID: string,
+    prId: string,
+    refId: string,
     title: string,
     buildConfig: (currentConfig: RetrievedConfiguration) => Config,
-    { dryRun = false }: { dryRun?: boolean } = {},
-  ): Promise<{ response?: SaveResponse }> {
-    const tf = await this.#featureFlagsClient.getToggles(prjID, [ ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT ])
+  ): Promise<SaveResponse> {
+    const tf = await this.#featureFlagsClient.getToggles(prId, [ ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT ])
     const environmentBased = tf[ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT] || false
     const currentConfig = environmentBased
-      ? await this.#backendClient.getEnvironmentBasedConfiguration(prjID, refID)
-      : await this.#backendClient.getRevisionBasedConfiguration(prjID, refID)
+      ? await this.#backendClient.getEnvironmentBasedConfiguration(prId, refId)
+      : await this.#backendClient.getRevisionBasedConfiguration(prId, refId)
 
     const newConfig: ConfigToSave = {
       title,
@@ -489,20 +454,19 @@ export class APIClient implements IAPIClient {
       deletedElements: {},
     }
 
-    if (dryRun) {
-      return {}
-    }
-
-    const response = environmentBased
-      ? await this.#backendClient.saveEnvironmentBasedConfiguration(prjID, refID, newConfig)
-      : await this.#backendClient.saveRevisionBasedConfiguration(prjID, refID, newConfig)
-    return { response }
+    return environmentBased
+      ? this.#backendClient.saveEnvironmentBasedConfiguration(prId, refId, newConfig)
+      : this.#backendClient.saveRevisionBasedConfiguration(prId, refId, newConfig)
   }
 
-  async createBranch (projectID: string, fromRef: string, name: string): Promise<CreatedBranch> {
-    const tf = await this.#featureFlagsClient.getToggles(projectID, [ ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT ])
-    const environmentBased = tf[ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT] || false
-    const created = await this.#backendClient.createProjectBranch(projectID, { branchName: name, fromRef }, environmentBased)
+  async createRevision (projectId: string, fromRef: string, name: string): Promise<CreatedRevision> {
+    // Projects with the enhanced workflow create revisions, the ones with the legacy workflow create branches
+    const tf = await this.#featureFlagsClient.getToggles(projectId, [ ENABLE_CONF_GENERATION_ON_DEPLOY ])
+    const enhancedWorkflow = tf[ENABLE_CONF_GENERATION_ON_DEPLOY] || false
+    const body = { branchName: name, fromRef }
+    const created = enhancedWorkflow
+      ? await this.#backendClient.createProjectRevision(projectId, body)
+      : await this.#backendClient.createProjectBranch(projectId, body)
     return { ...created, name: created?.name ?? name }
   }
 
