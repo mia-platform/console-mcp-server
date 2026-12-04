@@ -18,7 +18,7 @@ import { ICompany } from './tenantClient.types'
 import { Template } from './types/governance'
 import { CatalogItemRelease, CatalogItemTypeDefinition, CatalogVersionedItem, IProject, ITenant } from '@mia-platform/console-types'
 import { CompareForDeployResponse, DeployType, PipelineStatus, TriggerDeployResponse } from './types/deploy'
-import { ConfigurationRefType, CreatedVersion, ProjectVersion, ResourcesToCreate, RetrievedConfiguration, SaveConfigurationOptions, SaveResponse } from './types/configuration'
+import { ConfigurationRefType, CreatedRevision, CreatedVersion, ProjectVersion, PublicVariablesChanges, ResourcesToCreate, RetrievedConfiguration, SaveConfigurationOptions, SaveResponse, SetPublicVariablesResult } from './types/configuration'
 
 
 export interface APIClientMockFunctions {
@@ -57,6 +57,13 @@ export interface APIClientMockFunctions {
     releaseDescription?: string,
   ) => Promise<CreatedVersion>
   getVersionMockFn?: (projectID: string, versionName: string) => Promise<ProjectVersion>
+  setPublicVariablesMockFn?: (
+    projectId: string,
+    refId: string,
+    changes: PublicVariablesChanges,
+    environmentIds: string[],
+  ) => Promise<SetPublicVariablesResult>
+  createRevisionMockFn?: (projectId: string, fromRef: string, name: string) => Promise<CreatedRevision>
   deleteVersionMockFn?: (projectID: string, versionName: string) => Promise<void>
   // #endregion
 
@@ -273,6 +280,27 @@ export class APIClientMock implements IAPIClient {
     }
 
     return this.mocks.getVersionMockFn(projectID, versionName)
+  }
+
+  async setPublicVariables (
+    projectId: string,
+    refId: string,
+    changes: PublicVariablesChanges,
+    environmentIds: string[],
+  ): Promise<SetPublicVariablesResult> {
+    if (!this.mocks.setPublicVariablesMockFn) {
+      throw new Error('setPublicVariablesMockFn not mocked')
+    }
+
+    return this.mocks.setPublicVariablesMockFn(projectId, refId, changes, environmentIds)
+  }
+
+  async createRevision (projectId: string, fromRef: string, name: string): Promise<CreatedRevision> {
+    if (!this.mocks.createRevisionMockFn) {
+      throw new Error('createRevisionMockFn not mocked')
+    }
+
+    return this.mocks.createRevisionMockFn(projectId, fromRef, name)
   }
 
   async deleteVersion (projectID: string, versionName: string): Promise<void> {

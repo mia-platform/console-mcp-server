@@ -19,11 +19,13 @@ import { z } from 'zod'
 import { Collections, ConfigMaps, ServiceAccounts, Services } from '@mia-platform/console-types'
 
 import { assertAiFeaturesEnabledForProject } from '../utils/validations'
-import { IAPIClient } from '../../apis/client'
-import { ResourcesToCreate } from '../../apis/types/configuration'
+import { IAPIClient, projectEnvironments, PUBLIC_VARIABLE_NAME_REGEX, validatePublicVariablesChanges } from '../../apis/client'
 import { paramsDescriptions, toolNames, toolsDescriptions } from '../descriptions'
+import { PublicVariablesChanges, ResourcesToCreate } from '../../apis/types/configuration'
 
-// Same pattern the Console API enforces on version (tag) names.
+const publicVariableNameError = `must start with an uppercase letter and contain only uppercase letters, digits and underscores (${PUBLIC_VARIABLE_NAME_REGEX.source})`
+
+// Same pattern the Console API enforces on version (tag) names; also used for revision names.
 const VERSION_NAME_PATTERN = /^[\w.{}-]+$/
 
 export function addConfigurationCapabilities (server: McpServer, client: IAPIClient) {
@@ -472,6 +474,109 @@ export function addConfigurationCapabilities (server: McpServer, client: IAPICli
       }
     },
   )
+
+  server.tool(
+    toolNames.SET_PUBLIC_VARIABLES,
+    toolsDescriptions.SET_PUBLIC_VARIABLES,
+    {
+      projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
+      refId: z.string().describe(paramsDescriptions.REVISION_ID),
+      upsert: z.array(z.object({
+        name: z.string().regex(PUBLIC_VARIABLE_NAME_REGEX, publicVariableNameError),
+        environments: z.record(z.string(), z.string()),
+      })).optional().describe(paramsDescriptions.PUBLIC_VARIABLES_UPSERT),
+      delete: z.array(z.string().regex(PUBLIC_VARIABLE_NAME_REGEX, publicVariableNameError)).optional().describe(paramsDescriptions.PUBLIC_VARIABLES_DELETE),
+    },
+    async ({ projectId, refId, upsert, delete: toDelete }): Promise<CallToolResult> => {
+      try {
+        const project = await client.projectInfo(projectId)
+        await assertAiFeaturesEnabledForProject(client, project)
+
+        const changes: PublicVariablesChanges = { upsert, delete: toDelete }
+        validatePublicVariablesChanges(changes)
+
+        // Every Console project defines its own environments (not necessarily DEV, PREPROD, PROD):
+        // refuse unknown ids upfront so that a typo cannot create a value for a non existing environment.
+        const environmentIds = projectEnvironments(project).map(({ envId }) => envId)
+        const requestedEnvIds = new Set((upsert || []).flatMap(({ environments }) => Object.keys(environments)))
+        const unknownEnvIds = [ ...requestedEnvIds ].filter((envId) => !environmentIds.includes(envId))
+        if (environmentIds.length > 0 && unknownEnvIds.length > 0) {
+          throw new Error(`unknown environments: ${unknownEnvIds.join(', ')}. Available environments: ${environmentIds.join(', ')}`)
+        }
+
+        const result = await client.setPublicVariables(projectId, refId, changes, environmentIds)
+        return {
+          structuredContent: { ...result },
+          content: [
+            {
+              type: 'text',
+              text: `Public variables saved successfully. Created: ${formatNames(result.created)}. Updated: ${formatNames(result.updated)}. Deleted: ${formatNames(result.deleted)}. The changes take effect on the environments only after the next deploy. ${JSON.stringify(result)}`,
+            },
+          ],
+        }
+      } catch (error) {
+        const err = error as Error
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Error setting public variables: ${err.message}`,
+            },
+          ],
+        }
+      }
+    },
+  )
+
+  server.tool(
+    toolNames.CREATE_REVISION,
+    toolsDescriptions.CREATE_REVISION,
+    {
+      projectId: z.string().describe(paramsDescriptions.PROJECT_ID),
+      fromRef: z.string().describe(paramsDescriptions.FROM_REF),
+      name: z.string().regex(VERSION_NAME_PATTERN).describe(paramsDescriptions.NEW_REVISION_NAME),
+    },
+    async ({ projectId, fromRef, name }): Promise<CallToolResult> => {
+      try {
+        const project = await client.projectInfo(projectId)
+        await assertAiFeaturesEnabledForProject(client, project)
+
+        // Same upfront check done by create_version: the create API answers with a generic error
+        // for an existing branch name and for an unknown source revision.
+        const { revisions } = await client.getConfigurationRevisions(projectId)
+        const revisionNames = refNames(revisions)
+        if (revisionNames.includes(name)) {
+          throw new Error(`revision "${name}" already exists in project "${projectId}", choose a different name`)
+        }
+        if (!revisionNames.includes(fromRef)) {
+          throw new Error(`revision "${fromRef}" not found in project "${projectId}", available revisions: ${revisionNames.join(', ')}`)
+        }
+
+        const created = await client.createRevision(projectId, fromRef, name)
+        return {
+          structuredContent: { ...created },
+          content: [
+            {
+              type: 'text',
+              text: `Revision "${created.name ?? name}" created successfully from revision "${fromRef}".`,
+            },
+          ],
+        }
+      } catch (error) {
+        const err = error as Error
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Error creating revision "${name}": ${err.message}`,
+            },
+          ],
+        }
+      }
+    },
+  )
 }
 
 function refNames (refs: unknown): string[] {
@@ -479,4 +584,10 @@ function refNames (refs: unknown): string[] {
     return []
   }
   return refs.map((ref) => (ref as { name?: unknown }).name).filter((name): name is string => typeof name === 'string')
+}
+
+function formatNames (names: string[]): string {
+  return names.length > 0
+    ? names.join(', ')
+    : 'none'
 }

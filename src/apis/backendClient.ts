@@ -23,7 +23,9 @@ import { HTTPClient } from './http-client'
 import {
   ConfigToSave,
   ConfigurationRefType,
+  CreatedRevision,
   CreatedVersion,
+  CreateRevisionBody,
   CreateVersionBody,
   ProjectVersion,
   RetrievedConfiguration,
@@ -114,6 +116,18 @@ export class BackendClient {
     return this.#client.get<Record<string, unknown>>(this.#projectRevisionsPath(projectID))
   }
 
+  // Same endpoint and body used by the Console frontend to create a revision
+  // in projects with the legacy workflow, where revisions are branches
+  createProjectBranch (projectId: string, body: CreateRevisionBody): Promise<CreatedRevision> {
+    return this.#client.post<CreatedRevision>(this.#projectBranchesPath(projectId), body)
+  }
+
+  // Same endpoint and body used by the Console frontend to create a revision
+  // in projects with the enhanced workflow
+  createProjectRevision (projectId: string, body: CreateRevisionBody): Promise<CreatedRevision> {
+    return this.#client.post<CreatedRevision>(this.#projectRevisionsPath(projectId), body)
+  }
+
   getProjectVersions (projectID: string): Promise<Record<string, unknown>> {
     return this.#client.get<Record<string, unknown>>(this.#projectVersionsPath(projectID))
   }
@@ -202,6 +216,10 @@ export class BackendClient {
 
   #projectRevisionsPath (projectID: string): string {
     return `/api/backend/projects/${projectID}/revisions`
+  }
+
+  #projectBranchesPath (projectId: string): string {
+    return `/api/backend/projects/${projectId}/branches/`
   }
 
   #projectVersionsPath (projectID: string): string {

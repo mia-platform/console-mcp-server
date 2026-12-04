@@ -1650,3 +1650,183 @@ suite('delete version tool', () => {
     ])
   })
 })
+
+suite('public variables and revision tools', () => {
+  const testTenantId = 'tenant123'
+  const testProjectId = 'project123'
+  const baseMocks = {
+    getProjectInfoMockFn: async (projectId: string) => ({
+      id: projectId,
+      tenantId: testTenantId,
+      environments: [ { envId: 'DEV' }, { envId: 'staging-eu' } ],
+    }) as unknown as IProject,
+    isAiFeaturesEnabledForTenantMockFn: async () => true,
+  }
+  const noChangesResult = {
+    commitId: 'c2',
+    created: [],
+    updated: [],
+    deleted: [],
+    changes: [],
+  }
+
+  async function call (client: Client, name: string, args: Record<string, unknown>) {
+    return client.request({ method: 'tools/call', params: { name, arguments: args } }, CallToolResultSchema)
+  }
+
+  it('set_public_variables saves the changes and passes the project environments', async (t: it.TestContext) => {
+    const expected = {
+      commitId: 'c2',
+      created: [],
+      updated: [ 'WEBSITE_VERSION' ],
+      deleted: [],
+      changes: [ { name: 'WEBSITE_VERSION', environment: 'DEV', before: '1.0.0', after: '1.1.33' } ],
+    }
+    const setPublicVariablesMockFn = mock.fn(async () => expected)
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'feature-x',
+      upsert: [ { name: 'WEBSITE_VERSION', environments: { DEV: '1.1.33' } } ],
+    })
+
+    t.assert.ok(!result.isError)
+    t.assert.deepEqual(result.structuredContent, expected)
+    t.assert.match((result.content as { text: string }[])[0].text, /^Public variables saved successfully\. Created: none\. Updated: WEBSITE_VERSION\. Deleted: none\./)
+    t.assert.deepEqual(setPublicVariablesMockFn.mock.calls[0].arguments, [
+      testProjectId,
+      'feature-x',
+      { upsert: [ { name: 'WEBSITE_VERSION', environments: { DEV: '1.1.33' } } ], delete: undefined },
+      [ 'DEV', 'staging-eu' ],
+    ])
+  })
+
+  it('set_public_variables supports delete', async (t: it.TestContext) => {
+    const expected = { ...noChangesResult, deleted: [ 'OLD_VAR' ] }
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn: async () => expected })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'feature-x',
+      delete: [ 'OLD_VAR' ],
+    })
+
+    t.assert.ok(!result.isError)
+    t.assert.match((result.content as { text: string }[])[0].text, /Deleted: OLD_VAR\./)
+  })
+
+  it('set_public_variables returns error - if AI features are not enabled', async (t: it.TestContext) => {
+    const client = await getTestMCPServerClient({ ...baseMocks, isAiFeaturesEnabledForTenantMockFn: async () => false })
+
+    const result = await call(client, 'set_public_variables', { projectId: testProjectId, refId: 'main', delete: [ 'A' ] })
+
+    t.assert.ok(result.isError)
+    t.assert.deepEqual(result.content, [ {
+      text: `Error setting public variables: ${ERR_AI_FEATURES_NOT_ENABLED.replace('{tenantId}', testTenantId)}`,
+      type: 'text',
+    } ])
+  })
+
+  it('set_public_variables accepts any environment defined by the project', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'main',
+      upsert: [ { name: 'A', environments: { 'staging-eu': '1' } } ],
+    })
+
+    t.assert.ok(!result.isError)
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 1)
+  })
+
+  it('set_public_variables returns error - if an environment does not exist in the project', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', {
+      projectId: testProjectId,
+      refId: 'main',
+      upsert: [ { name: 'A', environments: { PREPROD: '1' } } ],
+    })
+
+    t.assert.ok(result.isError)
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 0)
+    t.assert.deepEqual(result.content, [ {
+      text: 'Error setting public variables: unknown environments: PREPROD. Available environments: DEV, staging-eu',
+      type: 'text',
+    } ])
+  })
+
+  it('set_public_variables returns error - if no change is requested', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    const result = await call(client, 'set_public_variables', { projectId: testProjectId, refId: 'main' })
+
+    t.assert.ok(result.isError)
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 0)
+    t.assert.deepEqual(result.content, [ {
+      text: 'Error setting public variables: at least one public variable to upsert or delete is required',
+      type: 'text',
+    } ])
+  })
+
+  it('set_public_variables rejects invalid variable names', async (t: it.TestContext) => {
+    const setPublicVariablesMockFn = mock.fn(async () => noChangesResult)
+    const client = await getTestMCPServerClient({ ...baseMocks, setPublicVariablesMockFn })
+
+    await t.assert.rejects(
+      async () => await call(client, 'set_public_variables', {
+        projectId: testProjectId,
+        refId: 'main',
+        upsert: [ { name: 'lower_case', environments: { DEV: '1' } } ],
+      }),
+      { message: /must start with an uppercase letter/ },
+    )
+    t.assert.equal(setPublicVariablesMockFn.mock.callCount(), 0)
+  })
+
+  it('create_revision creates the revision from an existing revision', async (t: it.TestContext) => {
+    const createRevisionMockFn = mock.fn(async (_p: string, _from: string, name: string) => ({ name }))
+    const client = await getTestMCPServerClient({
+      ...baseMocks,
+      getConfigurationRevisionsMockFn: async () => ({ revisions, versions: tags }),
+      createRevisionMockFn,
+    })
+
+    const result = await call(client, 'create_revision', { projectId: testProjectId, fromRef: 'main', name: 'release-x' })
+
+    t.assert.ok(!result.isError)
+    t.assert.deepEqual(createRevisionMockFn.mock.calls[0].arguments, [ testProjectId, 'main', 'release-x' ])
+  })
+
+  it('create_revision returns error - if the revision already exists', async (t: it.TestContext) => {
+    const createRevisionMockFn = mock.fn(async () => ({ name: 'x' }))
+    const client = await getTestMCPServerClient({
+      ...baseMocks,
+      getConfigurationRevisionsMockFn: async () => ({ revisions, versions: tags }),
+      createRevisionMockFn,
+    })
+
+    const result = await call(client, 'create_revision', { projectId: testProjectId, fromRef: 'main', name: 'feature-branch' })
+
+    t.assert.ok(result.isError)
+    t.assert.equal(createRevisionMockFn.mock.callCount(), 0)
+  })
+
+  it('create_revision returns error - if the source revision does not exist', async (t: it.TestContext) => {
+    const client = await getTestMCPServerClient({
+      ...baseMocks,
+      getConfigurationRevisionsMockFn: async () => ({ revisions, versions: tags }),
+      createRevisionMockFn: async () => ({ name: 'x' }),
+    })
+
+    const result = await call(client, 'create_revision', { projectId: testProjectId, fromRef: 'missing', name: 'new-one' })
+
+    t.assert.ok(result.isError)
+    t.assert.match((result.content as { text: string }[])[0].text, /revision "missing" not found/)
+  })
+})

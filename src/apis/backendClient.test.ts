@@ -765,6 +765,60 @@ suite('Backend Client', () => {
     )
   })
 
+  test('create project branch', async (t: TestContext) => {
+    const body = { branchName: 'feature-x', fromRef: 'main' }
+    const mockedResult = { name: 'feature-x' }
+
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/branches/`,
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).reply(200, mockedResult)
+
+    const result = await client.createProjectBranch(projectId, body)
+    t.assert.deepStrictEqual(result, mockedResult)
+  })
+
+  test('create project branch must throw if the API call fails', async (t: TestContext) => {
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/branches/`,
+      method: 'POST',
+      body: JSON.stringify({ branchName: 'feature-x', fromRef: 'main' }),
+    }).reply(500, { message: 'Unable to create branch' })
+
+    await t.assert.rejects(
+      async () => await client.createProjectBranch(projectId, { branchName: 'feature-x', fromRef: 'main' }),
+      { name: 'Error', message: 'Unable to create branch' },
+    )
+  })
+
+  test('create project revision', async (t: TestContext) => {
+    const body = { branchName: 'feature-x', fromRef: 'main' }
+    const mockedResult = { name: 'feature-x' }
+
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/revisions`,
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).reply(200, mockedResult)
+
+    const result = await client.createProjectRevision(projectId, body)
+    t.assert.deepStrictEqual(result, mockedResult)
+  })
+
+  test('create project revision must throw if the API call fails', async (t: TestContext) => {
+    agent.get(mockedEndpoint).intercept({
+      path: `/api/backend/projects/${projectId}/revisions`,
+      method: 'POST',
+      body: JSON.stringify({ branchName: 'feature-x', fromRef: 'main' }),
+    }).reply(500, { message: 'Unable to create revision' })
+
+    await t.assert.rejects(
+      async () => await client.createProjectRevision(projectId, { branchName: 'feature-x', fromRef: 'main' }),
+      { name: 'Error', message: 'Unable to create revision' },
+    )
+  })
+
   test('get project version', async (t: TestContext) => {
     const mockedResult = {
       name: 'v1.0.0',

@@ -32,6 +32,8 @@ import {
   IProject,
   ITenant,
   Listeners,
+  PublicVariable,
+  variableKey,
 } from '@mia-platform/console-types'
 
 import { AuditLogsClient } from './auditLogsClient'
@@ -40,20 +42,26 @@ import { HTTPClient } from './http-client'
 import { ICompany } from './tenantClient.types'
 import { RBACClient } from './rbacClient'
 import { TenantClient } from './tenantClient'
-import { BackendClient, BackendClientInternal } from './backendClient'
-import { CompareForDeployResponse, DeployType, PipelineStatus, TriggerDeployResponse } from './types/deploy'
 import {
+  AppliedPublicVariablesChanges,
   Config,
   ConfigToSave,
   ConfigurationRefType,
+  CreatedRevision,
   CreatedVersion,
   DockerSuggestionPrefix,
+  ProjectEnvironment,
   ProjectVersion,
+  PublicVariableChange,
+  PublicVariablesChanges,
   ResourcesToCreate,
   RetrievedConfiguration,
   SaveConfigurationOptions,
   SaveResponse,
+  SetPublicVariablesResult,
 } from './types/configuration'
+import { BackendClient, BackendClientInternal } from './backendClient'
+import { CompareForDeployResponse, DeployType, PipelineStatus, TriggerDeployResponse } from './types/deploy'
 import { DeployClient, DeployClientInternal } from './deployClient'
 import { FeatureToggleClient, FeatureToggleClientInternal } from './featureToggleClient'
 import { IAMClient, IAMClientInternal } from './iamClient'
@@ -63,6 +71,10 @@ import { PostProject, Template } from './types/governance'
 
 export const DEFAULT_DOCUMENTATION_PATH = '/documentation/json'
 
+const DEFAULT_SAVE_TITLE = '[mcp] created resources'
+const PUBLIC_VARIABLES_SAVE_TITLE = '[mcp] updated public variables'
+export const PUBLIC_VARIABLE_NAME_REGEX = new RegExp(variableKey.pattern)
+const ENABLE_CONF_GENERATION_ON_DEPLOY = 'ENABLE_CONF_GENERATION_ON_DEPLOY'
 const ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT = 'ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT'
 const { DOCKER_IMAGE_NAME_SUGGESTION_TYPES, ServiceTypes, EndpointTypes, Verbs } = constants
 
@@ -130,6 +142,13 @@ export interface IAPIClient {
   ): Promise<CreatedVersion>
   getVersion(projectID: string, versionName: string): Promise<ProjectVersion>
   deleteVersion(projectID: string, versionName: string): Promise<void>
+  setPublicVariables(
+    projectId: string,
+    refId: string,
+    changes: PublicVariablesChanges,
+    environmentIds: string[],
+  ): Promise<SetPublicVariablesResult>
+  createRevision(projectId: string, fromRef: string, name: string): Promise<CreatedRevision>
   // #endregion
 
   // #region Deploy Methods
@@ -370,30 +389,85 @@ export class APIClient implements IAPIClient {
     resourcesToCreate: ResourcesToCreate,
     options?: SaveConfigurationOptions,
   ): Promise<SaveResponse> {
-    const tf = await this.#featureFlagsClient.getToggles(prjID, [ ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT ])
-    let currentConfig: RetrievedConfiguration
-    if (tf[ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT] || false) {
-      currentConfig = await this.#backendClient.getEnvironmentBasedConfiguration(prjID, refID)
-    } else {
-      currentConfig = await this.#backendClient.getRevisionBasedConfiguration(prjID, refID)
-    }
+    return this.#saveUpdatedConfiguration(
+      prjID,
+      refID,
+      DEFAULT_SAVE_TITLE,
+      (currentConfig) => mergeConfigWithResources(currentConfig, resourcesToCreate, options),
+    )
+  }
 
-    const mergedConfigWithResourceToCreate = mergeConfigWithResources(currentConfig, resourcesToCreate, options)
+  async setPublicVariables (
+    prId: string,
+    refId: string,
+    changes: PublicVariablesChanges,
+    environmentIds: string[],
+  ): Promise<SetPublicVariablesResult> {
+    let applied: AppliedPublicVariablesChanges | undefined
+    let previousVariables: PublicVariable[] = []
+    const saveResponse = await this.#saveUpdatedConfiguration(
+      prId,
+      refId,
+      PUBLIC_VARIABLES_SAVE_TITLE,
+      (currentConfig) => {
+        previousVariables = currentConfig.unsecretedVariables || []
+        applied = applyPublicVariablesChanges(previousVariables, changes, environmentIds)
+        return { ...currentConfig, unsecretedVariables: applied.publicVariables }
+      },
+    )
+
+    const { created, updated, deleted, publicVariables } = applied as AppliedPublicVariablesChanges
+    return {
+      commitId: saveResponse.id,
+      created,
+      updated,
+      deleted,
+      changes: diffPublicVariables(previousVariables, publicVariables),
+    }
+  }
+
+  /**
+   * Reads the latest configuration of the given ref, builds the new configuration from it and saves it.
+   * The read and the save happen within the same call to keep the window for concurrent changes as small
+   * as possible: the backend does not reject saves based on a stale `previousSave`.
+   * Any error thrown by `buildConfig` aborts the operation before anything is saved.
+   */
+  async #saveUpdatedConfiguration (
+    prId: string,
+    refId: string,
+    title: string,
+    buildConfig: (currentConfig: RetrievedConfiguration) => Config,
+  ): Promise<SaveResponse> {
+    const tf = await this.#featureFlagsClient.getToggles(prId, [ ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT ])
+    const environmentBased = tf[ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT] || false
+    const currentConfig = environmentBased
+      ? await this.#backendClient.getEnvironmentBasedConfiguration(prId, refId)
+      : await this.#backendClient.getRevisionBasedConfiguration(prId, refId)
+
     const newConfig: ConfigToSave = {
-      title: '[mcp] created resources',
+      title,
       fastDataConfig: currentConfig.fastDataConfig,
       microfrontendPluginsConfig: currentConfig.microfrontendPluginsConfig || {},
       extensionsConfig: currentConfig.extensionsConfig || { files: {} },
-      config: mergedConfigWithResourceToCreate,
+      config: buildConfig(currentConfig),
       previousSave: currentConfig.commitId,
       deletedElements: {},
     }
 
-    if (tf[ENABLE_ENVIRONMENT_BASED_CONFIGURATION_MANAGEMENT] || false) {
-      return this.#backendClient.saveEnvironmentBasedConfiguration(prjID, refID, newConfig)
-    }
+    return environmentBased
+      ? this.#backendClient.saveEnvironmentBasedConfiguration(prId, refId, newConfig)
+      : this.#backendClient.saveRevisionBasedConfiguration(prId, refId, newConfig)
+  }
 
-    return this.#backendClient.saveRevisionBasedConfiguration(prjID, refID, newConfig)
+  async createRevision (projectId: string, fromRef: string, name: string): Promise<CreatedRevision> {
+    // Projects with the enhanced workflow create revisions, the ones with the legacy workflow create branches
+    const tf = await this.#featureFlagsClient.getToggles(projectId, [ ENABLE_CONF_GENERATION_ON_DEPLOY ])
+    const enhancedWorkflow = tf[ENABLE_CONF_GENERATION_ON_DEPLOY] || false
+    const body = { branchName: name, fromRef }
+    const created = enhancedWorkflow
+      ? await this.#backendClient.createProjectRevision(projectId, body)
+      : await this.#backendClient.createProjectBranch(projectId, body)
+    return { ...created, name: created?.name ?? name }
   }
 
   async getConfigurationRevisions (projectID: string): Promise<Record<string, unknown>> {
@@ -873,6 +947,149 @@ export class APIClient implements IAPIClient {
       description,
     )
   }
+}
+
+export function projectEnvironments (project: IProject): ProjectEnvironment[] {
+  const environments = (project as unknown as { environments?: { envId: string, label?: string }[] }).environments ?? []
+  return environments.map(({ envId, label }) => ({ envId, ...label && { label } }))
+}
+
+/**
+ * Validates the structure of the requested public variables changes, independently of the current configuration.
+ * Throws if no change is requested, if a name is invalid or repeated, if a variable is both upserted and
+ * deleted, or if an upserted variable has no environment.
+ */
+export function validatePublicVariablesChanges (changes: PublicVariablesChanges): void {
+  const upsert = changes.upsert || []
+  const toDelete = changes.delete || []
+  const upsertNames = upsert.map(({ name }) => name)
+
+  if (upsert.length === 0 && toDelete.length === 0) {
+    throw new Error('at least one public variable to upsert or delete is required')
+  }
+
+  const invalidNames = [ ...upsertNames, ...toDelete ].filter((name) => !PUBLIC_VARIABLE_NAME_REGEX.test(name))
+  if (invalidNames.length > 0) {
+    throw new Error(`invalid public variable names: ${invalidNames.join(', ')}. Names must match ${variableKey.pattern}`)
+  }
+
+  const duplicatedNames = [ ...findDuplicates(upsertNames), ...findDuplicates(toDelete) ]
+  if (duplicatedNames.length > 0) {
+    throw new Error(`public variables listed more than once: ${duplicatedNames.join(', ')}`)
+  }
+
+  const deleteSet = new Set(toDelete)
+  const upsertedAndDeleted = upsertNames.filter((name) => deleteSet.has(name))
+  if (upsertedAndDeleted.length > 0) {
+    throw new Error(`public variables cannot be both upserted and deleted: ${upsertedAndDeleted.join(', ')}`)
+  }
+
+  const withoutEnvironments = upsert.
+    filter(({ environments }) => Object.keys(environments).length === 0).
+    map(({ name }) => name)
+  if (withoutEnvironments.length > 0) {
+    throw new Error(`public variables to upsert must set a value for at least one environment: ${withoutEnvironments.join(', ')}`)
+  }
+}
+
+/**
+ * Applies the requested changes to the given public variables, without mutating them.
+ * Upserted variables are merged per environment: values of environments not listed in the change are kept.
+ * Every created or updated variable then holds an entry for each of the given environment ids, with an empty
+ * value for the environments that have none, so that the saved structure covers all the project environments
+ * as the Console expects. Variables not touched by the changes are left as they are.
+ * New variables are appended in the order they are requested.
+ * Throws, so that nothing gets saved, if the changes are structurally invalid, if a variable to delete
+ * does not exist, or if a read-only variable would be modified or deleted.
+ */
+export function applyPublicVariablesChanges (
+  currentVariables: PublicVariable[],
+  changes: PublicVariablesChanges,
+  environmentIds: string[] = [],
+): AppliedPublicVariablesChanges {
+  validatePublicVariablesChanges(changes)
+  const upsert = changes.upsert || []
+  const toDelete = changes.delete || []
+
+  const currentByName = new Map(currentVariables.map((variable) => [ variable.name, variable ]))
+
+  const notFound = toDelete.filter((name) => !currentByName.has(name))
+  if (notFound.length > 0) {
+    throw new Error(`public variables to delete not found: ${notFound.join(', ')}`)
+  }
+
+  const readOnly = [ ...upsert.map(({ name }) => name), ...toDelete ].
+    filter((name) => currentByName.get(name)?.readOnly === true)
+  if (readOnly.length > 0) {
+    throw new Error(`read-only public variables cannot be modified or deleted: ${readOnly.join(', ')}`)
+  }
+
+  const deleteSet = new Set(toDelete)
+  const upsertByName = new Map(upsert.map((variable) => [ variable.name, variable ]))
+  const updated: string[] = []
+  const publicVariables: PublicVariable[] = currentVariables.
+    filter(({ name }) => !deleteSet.has(name)).
+    map((variable) => {
+      const change = upsertByName.get(variable.name)
+      if (!change) {
+        return variable
+      }
+
+      updated.push(variable.name)
+      return {
+        ...variable,
+        environments: withAllEnvironments(
+          { ...variable.environments, ...toPublicVariableEnvironments(change.environments) },
+          environmentIds,
+        ),
+      }
+    })
+
+  const created: string[] = []
+  for (const change of upsert) {
+    if (!currentByName.has(change.name)) {
+      created.push(change.name)
+      publicVariables.push({
+        name: change.name,
+        environments: withAllEnvironments(toPublicVariableEnvironments(change.environments), environmentIds),
+      })
+    }
+  }
+
+  return { publicVariables, created, updated, deleted: [ ...toDelete ] }
+}
+
+function toPublicVariableEnvironments (environments: Record<string, string>): PublicVariable['environments'] {
+  return Object.fromEntries(Object.entries(environments).map(([ envId, value ]) => [ envId, { value } ]))
+}
+
+function withAllEnvironments (
+  environments: PublicVariable['environments'],
+  environmentIds: string[],
+): PublicVariable['environments'] {
+  const missing = environmentIds.filter((envId) => !(envId in environments))
+  return { ...environments, ...Object.fromEntries(missing.map((envId) => [ envId, { value: '' } ])) }
+}
+
+function findDuplicates (values: string[]): string[] {
+  return [ ...new Set(values.filter((value, index) => values.indexOf(value) !== index)) ]
+}
+
+/**
+ * Lists every value that differs between two sets of public variables, one entry for each variable and environment.
+ */
+export function diffPublicVariables (before: PublicVariable[], after: PublicVariable[]): PublicVariableChange[] {
+  const beforeByName = new Map(before.map((variable) => [ variable.name, variable ]))
+  const changes: PublicVariableChange[] = []
+  for (const variable of after) {
+    for (const [ environment, { value } ] of Object.entries(variable.environments)) {
+      const previous = beforeByName.get(variable.name)?.environments?.[environment]?.value
+      if (previous !== value) {
+        changes.push({ name: variable.name, environment, ...previous !== undefined && { before: previous }, after: value })
+      }
+    }
+  }
+  return changes
 }
 
 function mergeConfigWithResources (previousConfig: Config, resourcesToCreate: ResourcesToCreate, options?: SaveConfigurationOptions): Config {

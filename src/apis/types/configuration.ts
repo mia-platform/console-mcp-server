@@ -20,6 +20,7 @@ import {
   Config as ConfigType,
   Endpoints,
   Listeners,
+  PublicVariable,
   ServiceAccounts,
   Services,
 } from '@mia-platform/console-types'
@@ -98,4 +99,55 @@ export interface ProjectVersion {
     type: string
   }
   metadata?: Record<string, unknown>
+}
+
+export interface PublicVariableToUpsert {
+  name: string
+
+  /** Value of the variable keyed by environment id. */
+  environments: Record<string, string>
+}
+
+export interface PublicVariablesChanges {
+  upsert?: PublicVariableToUpsert[]
+  delete?: string[]
+}
+
+export interface PublicVariablesChangesSummary {
+  created: string[]
+  updated: string[]
+  deleted: string[]
+}
+
+export interface AppliedPublicVariablesChanges extends PublicVariablesChangesSummary {
+  publicVariables: PublicVariable[]
+}
+
+/** A single value that changes: `before` is missing when the variable has no value for the environment yet. */
+export interface PublicVariableChange {
+  name: string
+  environment: string
+  before?: string
+  after: string
+}
+
+export interface SetPublicVariablesResult extends PublicVariablesChangesSummary {
+
+  /** Id of the commit created by the save. */
+  commitId: string
+  changes: PublicVariableChange[]
+}
+
+export interface CreateRevisionBody {
+  branchName: string
+  fromRef: string
+}
+
+export interface CreatedRevision {
+  name: string
+}
+
+export interface ProjectEnvironment {
+  envId: string
+  label?: string
 }
